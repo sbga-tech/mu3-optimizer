@@ -20,9 +20,14 @@ pub const ERR_PENDING: i32 = FLIP_MODEL | 7;
 pub const ERR_DESCRIBE: i32 = FLIP_MODEL | 8;
 pub const ERR_CREATE: i32 = FLIP_MODEL | 9;
 pub const ERR_RECREATE: i32 = FLIP_MODEL | 10;
+pub const ERR_WAIT: i32 = FLIP_MODEL | 11;
+pub const ERR_WAIT_UNAVAILABLE: i32 = FLIP_MODEL | 12;
 
 const BUFFER_COUNT: u32 = 2;
-const flip_flags: u32 = @intCast(@intFromEnum(dxgi.DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH) | @intFromEnum(dxgi.DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING));
+const QUEUED_FRAMES: u32 = 1;
+const swap_chain_wait_timeout_ms: u32 = 1000;
+const base_flip_flags: u32 = @intCast(@intFromEnum(dxgi.DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH) | @intFromEnum(dxgi.DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING));
+const waitable_flag: u32 = @intCast(@intFromEnum(dxgi.DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT));
 const blt_flags: u32 = @intCast(@intFromEnum(dxgi.DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH));
 
 const Chain = dxgi.IDXGISwapChain;
@@ -35,6 +40,9 @@ var flipped: std.atomic.Value(bool) = .init(false);
 var unity: usize = 0;
 var original_present: ?PresentFn = null;
 var original_resize: ?ResizeBuffersFn = null;
+var flip_flags: u32 = base_flip_flags;
+var frame_ready: std.atomic.Value(?w32.foundation.HANDLE) = .init(null);
+var wait_result: std.atomic.Value(i32) = .init(ERR_PENDING);
 
 fn slot(offset: usize) *?*Chain {
     return @ptrFromInt(unity + offset);
@@ -141,13 +149,37 @@ fn swap(chain: *Chain, width: u32, height: u32, format: dxgi.common.DXGI_FORMAT)
     slot(player.swap_chain_offset).* = base;
     _ = factory.IDXGIFactory1.IDXGIFactory.MakeWindowAssociation(desc.OutputWindow, dxgi.DXGI_MWA_NO_WINDOW_CHANGES | dxgi.DXGI_MWA_NO_ALT_ENTER);
     if (!patch(base)) return ERR_PROTECT;
+    if (flip_flags & waitable_flag != 0) wait_result.store(if (outcome == ERR_OK) watchFrames(replacement) else ERR_WAIT_UNAVAILABLE, .release);
     flipped.store(outcome == ERR_OK, .release);
     return outcome;
 }
 
-pub fn init() i32 {
+fn watchFrames(chain: *dxgi.IDXGISwapChain1) i32 {
+    var raw: ?*anyopaque = null;
+    if (chain.IUnknown.QueryInterface(dxgi.IID_IDXGISwapChain2, @ptrCast(&raw)).failed) return ERR_WAIT_UNAVAILABLE;
+    const chain2: *dxgi.IDXGISwapChain2 = @ptrCast(@alignCast(raw.?));
+    defer _ = chain2.IUnknown.Release();
+    if (chain2.SetMaximumFrameLatency(QUEUED_FRAMES).failed) return ERR_WAIT_UNAVAILABLE;
+    frame_ready.store(chain2.GetFrameLatencyWaitableObject() orelse return ERR_WAIT_UNAVAILABLE, .release);
+    return ERR_OK;
+}
+
+pub fn waitForFrame() i32 {
+    const handle = frame_ready.load(.acquire) orelse return ERR_OK;
+    return switch (kernel32.WaitForSingleObjectEx(handle, swap_chain_wait_timeout_ms, 1)) {
+        w32.foundation.WAIT_OBJECT_0 => ERR_OK,
+        else => ERR_WAIT,
+    };
+}
+
+pub fn waitState() i32 {
+    return wait_result.load(.acquire);
+}
+
+pub fn init(waitable: bool) i32 {
     if (builtin.os.tag != .windows) return ERR_UNSUPPORTED;
     if (started.swap(true, .acq_rel)) return ERR_ALREADY;
+    if (waitable) flip_flags |= waitable_flag;
     const image = player.current() catch return ERR_PLAYER;
     const targets = image.resolveSwapChain() catch return ERR_PROLOGUE;
     unity = @as(*const usize, @ptrCast(@alignCast(image.address(targets.primary_slot)))).*;

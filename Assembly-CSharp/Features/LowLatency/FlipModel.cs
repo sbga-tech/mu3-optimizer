@@ -22,16 +22,24 @@ internal static class FlipModel
         Pending = 0x00060007,
         SwapChainUnreadable = 0x00060008,
         FlipChainUnavailable = 0x00060009,
-        SwapChainLost = 0x0006000A
+        SwapChainLost = 0x0006000A,
+        WaitableSwapChainFailed = 0x0006000B,
+        WaitableSwapChainUnavailable = 0x0006000C
     }
 
     private const string LogPrefix = "[Steroid][LowLatency] ";
+    private const string WaitName = nameof(MonoMod.LowLatencyConfig.WaitableSwapChain);
     private const int ReportAfterFrames = 600;
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate FlipModelStatus StatusDelegate();
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate FlipModelStatus InitDelegate([MarshalAs(UnmanagedType.I1)] bool waitable);
+
     private static StatusDelegate _state;
+    private static StatusDelegate _waitState;
+    private static StatusDelegate _wait;
 
     [OnStateEnter(nameof(ApplicationMU3.EState.WaitAMDaemonReady))]
     [MonoModIfFlag(nameof(PatchConfig.LowLatency))]
@@ -42,7 +50,8 @@ internal static class FlipModel
         try
         {
             var module = ModulesRegistry.LoadLibrary("mu3latency.dll");
-            var status = module.GetFunction<StatusDelegate>("mu3_flip_model_init")();
+            var waitable = MonoMod.LowLatencyConfig.WaitableSwapChain && QualitySettings.vSyncCount > 0;
+            var status = module.GetFunction<InitDelegate>("mu3_flip_model_init")(waitable);
             if (status != FlipModelStatus.Success)
             {
                 Debug.LogWarning(LogPrefix + "flip model not active: " + Describe(status) + ".");
@@ -50,6 +59,11 @@ internal static class FlipModel
             }
 
             _state = module.GetFunction<StatusDelegate>("mu3_flip_model_state");
+            if (waitable)
+            {
+                _waitState = module.GetFunction<StatusDelegate>("mu3_flip_model_wait_state");
+                _wait = module.GetFunction<StatusDelegate>("mu3_flip_model_wait");
+            }
             Screen.SetResolution(Screen.width, Screen.height, Screen.fullScreen);
             application.gameObject.AddComponent<Reporter>();
         }
@@ -77,7 +91,37 @@ internal static class FlipModel
                 Debug.Log(LogPrefix + "flip model active.");
             else
                 Debug.LogWarning(LogPrefix + "flip model not active: " + Describe(status) + ".");
+            if (status == FlipModelStatus.Success && _waitState != null)
+            {
+                var waitStatus = _waitState();
+                if (waitStatus == FlipModelStatus.Success)
+                {
+                    gameObject.AddComponent<SwapChainWaiter>();
+                    Debug.Log(LogPrefix + WaitName + " active.");
+                }
+                else
+                {
+                    Debug.LogWarning(LogPrefix + WaitName + " not active: " + Describe(waitStatus) + ".");
+                }
+            }
+            else if (status == FlipModelStatus.Success && MonoMod.LowLatencyConfig.WaitableSwapChain)
+            {
+                Debug.Log(LogPrefix + WaitName + " off: VSync is off.");
+            }
             Destroy(this);
+        }
+    }
+
+    [DefaultExecutionOrder(-32001)]
+    private sealed class SwapChainWaiter : MonoBehaviour
+    {
+        private void Update()
+        {
+            var status = _wait();
+            if (status == FlipModelStatus.Success)
+                return;
+            Debug.LogWarning(LogPrefix + WaitName + " stopped: " + Describe(status) + ".");
+            enabled = false;
         }
     }
 }

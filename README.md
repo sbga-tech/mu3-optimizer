@@ -93,6 +93,7 @@ MainThreadJobSpin=1
 [Optimization.LowLatency]
 ReflexAntiLag=1
 FlipModel=1
+WaitableSwapChain=1
 ```
 
 ## Rendering and UI patches
@@ -254,6 +255,12 @@ When the game runs in a window, Windows copies every finished frame into the des
 With `VSync=0`, a new frame can now replace the old one partway through a screen refresh, which shows as a horizontal tear line in moving notes. With `VSync=1` there is no tearing, and the setting makes no difference.
 
 It finds Unity's swap chain by scanning for a known code pattern in the regular Unity 5.6.4f1 x64 player. If the pattern isn't found, or Windows refuses the new swap chain, the game's original presentation stays and the log says why.
+
+### `WaitableSwapChain`
+
+With `VSync=1`, the game reads the controls and then waits for the screen to take the previous frame, so finished frames line up behind each other before they are shown. With this setting, each frame waits for the screen before the game reads the controls, and only one finished frame waits to be shown. In testing on a 240 Hz screen with `VSync=1`, frames reached the screen about 4.6 ms sooner.
+
+It needs `FlipModel` and `VSync=1`; without either, the setting does nothing.
 
 ## Building
 

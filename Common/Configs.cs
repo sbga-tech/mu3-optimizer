@@ -124,5 +124,8 @@ namespace MonoMod
 
         [IniField("Optimization.LowLatency", "FlipModel", 1)]
         public static bool FlipModel;
+
+        [IniField("Optimization.LowLatency", nameof(WaitableSwapChain), 1)]
+        public static bool WaitableSwapChain;
     }
 }

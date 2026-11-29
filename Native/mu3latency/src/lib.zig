@@ -21,10 +21,18 @@ export fn mu3_low_latency_verify(sleep_interval_us: *u32) i32 {
     return low_latency.verify(sleep_interval_us);
 }
 
-export fn mu3_flip_model_init() i32 {
-    return flip_model.init();
+export fn mu3_flip_model_init(waitable: bool) i32 {
+    return flip_model.init(waitable);
 }
 
 export fn mu3_flip_model_state() i32 {
     return flip_model.state();
+}
+
+export fn mu3_flip_model_wait_state() i32 {
+    return flip_model.waitState();
+}
+
+export fn mu3_flip_model_wait() i32 {
+    return flip_model.waitForFrame();
 }
