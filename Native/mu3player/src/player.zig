@@ -64,6 +64,10 @@ pub const SwapChainTargets = struct {
     primary_slot: u32,
 };
 
+pub const JobWaitTargets = struct {
+    signal_on_finish: u32,
+};
+
 pub const swap_chain_offset: usize = 0x240;
 pub const swap_chain1_offset: usize = 0x248;
 pub const swap_chain2_offset: usize = 0x250;
@@ -406,6 +410,25 @@ const present_frame = pattern(
         "44 39 80 60 02 00 00",
 );
 
+const job_group_sleep = pattern(
+    "0F 10 45 00 " ++
+        "48 8D 54 24 30 " ++
+        "4C 8B C3 " ++
+        "49 8B CC " ++
+        "0F 29 44 24 30 " ++
+        "E8 ?? ?? ?? ?? " ++
+        "85 C0 " ++
+        "74 ?? " ++
+        "48 8B 0B " ++
+        "41 B8 01 00 00 00 " ++
+        "83 CA FF " ++
+        "FF 15 ?? ?? ?? ??",
+);
+const signal_on_finish = pattern(
+    "48 89 5C 24 08 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 30 " ++
+        "48 8B 3A 49 8B E8 48 8B DA 48 8B F1 48 85 FF 0F 84",
+);
+
 const RelativeOperand = struct { displacement: usize, instruction_end: usize };
 const pop_context_operand: RelativeOperand = .{ .displacement = 0x24, .instruction_end = 0x28 };
 const push_context_operand: RelativeOperand = .{ .displacement = 0x53, .instruction_end = 0x57 };
@@ -424,6 +447,8 @@ const should_jobs_sync_call: RelativeOperand = .{ .displacement = 5, .instructio
 const num_graphics_jobs_slot: RelativeOperand = .{ .displacement = 7, .instruction_end = 11 };
 const qualifier_settings_call: RelativeOperand = .{ .displacement = 0x19, .instruction_end = 0x1D };
 const present_swap_chain_operand: RelativeOperand = .{ .displacement = 5, .instruction_end = 9 };
+const job_group_signal_call: RelativeOperand = .{ .displacement = 21, .instruction_end = 25 };
+const job_group_wait_import: RelativeOperand = .{ .displacement = 43, .instruction_end = 47 };
 
 const Headers = struct {
     image_size: u32,
@@ -591,6 +616,15 @@ pub const Image = struct {
         const slot = try self.relativeTarget(try self.codeAt(rva, signal_body.bytes.len), rva, signal_import_operand);
         if (!self.pointerSlot(slot)) return error.MissingPattern;
         return .{ .signal = rva };
+    }
+
+    pub fn resolveJobWait(self: Image) Error!JobWaitTargets {
+        const site = try self.find(job_group_sleep);
+        const code = try self.codeAt(site, job_group_sleep.bytes.len);
+        if (!self.pointerSlot(try self.relativeTarget(code, site, job_group_wait_import))) return error.MissingPattern;
+        const target = try self.relativeTarget(code, site, job_group_signal_call);
+        if (!signal_on_finish.matches(try self.codeAt(target, signal_on_finish.bytes.len))) return error.MissingPattern;
+        return .{ .signal_on_finish = target };
     }
 
     /// The destructor must call the TLS device getter, and the forward must read the same

@@ -88,6 +88,7 @@ JobSignalBatching=1
 GraphicsJobs=1
 ; Turns on Unity's GPU skinning for characters after startup; off by default.
 GpuSkinning=0
+MainThreadJobSpin=1
 
 [Optimization.LowLatency]
 ReflexAntiLag=1
@@ -198,7 +199,7 @@ Every call the game makes into AMDaemon goes through a small wrapper that create
 
 `UnityPlayerHooks` patches places inside Unity's own engine code, which a normal MonoMod patch can't reach. The hooks come from a native library embedded in the mod and are installed right after the game starts. Set `UnityPlayerHooks=0` to turn them all off, or turn each one off separately under `[Optimization.UnityPlayerHooks]`.
 
-The hooks find their targets by scanning for known code patterns. `GpuFenceWait` and `JobSignalBatching` support both the regular and the development build of the Unity 5.6.4f1 x64 player; `GraphicsJobs` and `GpuSkinning` recognise only the regular build. If a hook can't find its target exactly, it is skipped with a warning in the log and Unity's original code runs.
+The hooks find their targets by scanning for known code patterns. `GpuFenceWait` and `JobSignalBatching` support both the regular and the development build of the Unity 5.6.4f1 x64 player; `GraphicsJobs`, `GpuSkinning` and `MainThreadJobSpin` recognise only the regular build. If a hook can't find its target exactly, it is skipped with a warning in the log and Unity's original code runs.
 
 ### `GpuFenceWait`
 
@@ -229,6 +230,12 @@ Characters bend their meshes to follow their skeletons every frame. The game shi
 Unity checks the setting every time it prepares a character mesh, so the change takes effect from the first battle. Meshes with active blend shapes, and graphics cards without the Direct3D 11 feature it needs, keep CPU skinning. In testing, characters, costumes, hair, and weapons looked the same, and scores were identical.
 
 It is off by default.
+
+### `MainThreadJobSpin`
+
+When the main thread needs the result of jobs that worker threads are already running, Unity puts it to sleep until the last one finishes, while worker threads in the same situation keep checking without sleeping. Many of these waits last only a few microseconds, so the main thread often goes to sleep just before the result arrives and then takes time to wake up. With this setting the main thread keeps checking for up to 10 microseconds, and picks up any new job that appears in the meantime; if the jobs are still running after that, it sleeps as before. The same jobs run with the same results.
+
+In testing on an 8-core, 16-thread processor, frames took about 3 % less time, and the game used slightly more processor time. When the game can use fewer than 4 logical processors, checking would take time away from the workers the main thread is waiting for, so Unity's normal wait stays and the log says so.
 
 ## Low latency
 

@@ -111,6 +111,9 @@ namespace MonoMod
 
         [IniField("Optimization.UnityPlayerHooks", "GpuSkinning", 0)]
         public static bool GpuSkinning;
+
+        [IniField("Optimization.UnityPlayerHooks", nameof(MainThreadJobSpin), 1)]
+        public static bool MainThreadJobSpin;
     }
 
     [IniConfig]

@@ -17,7 +17,8 @@ internal static class PlayerHooks
         GpuWait = 1,
         JobSignal = 2,
         GraphicsJobs = 4,
-        GpuSkinning = 8
+        GpuSkinning = 8,
+        JobWait = 16
     }
 
     // Match the encoded i32 statuses in Native/mu3player/src/status.zig:
@@ -51,6 +52,13 @@ internal static class PlayerHooks
         GpuSkinningInvalidPlayerImage = 0x00040003,
         GpuSkinningTargetResolutionFailed = 0x00040004,
         GpuSkinningSettingsUnavailable = 0x00040005,
+        JobWaitUnsupported = 0x00050001,
+        JobWaitAlreadyAttempted = 0x00050002,
+        JobWaitInvalidPlayerImage = 0x00050003,
+        JobWaitTargetResolutionFailed = 0x00050004,
+        JobWaitMinHookFailed = 0x00050005,
+        JobWaitHookFailed = 0x00050006,
+        JobWaitFewProcessors = 0x00050007,
         InvalidFeature = 0x00000001
     }
 
@@ -76,7 +84,8 @@ internal static class PlayerHooks
         var flags = (MonoMod.UnityPlayerHooksConfig.GpuFenceWait ? HookFlags.GpuWait : HookFlags.None)
             | (MonoMod.UnityPlayerHooksConfig.JobSignalBatching ? HookFlags.JobSignal : HookFlags.None)
             | (MonoMod.UnityPlayerHooksConfig.GraphicsJobs ? HookFlags.GraphicsJobs : HookFlags.None)
-            | (MonoMod.UnityPlayerHooksConfig.GpuSkinning ? HookFlags.GpuSkinning : HookFlags.None);
+            | (MonoMod.UnityPlayerHooksConfig.GpuSkinning ? HookFlags.GpuSkinning : HookFlags.None)
+            | (MonoMod.UnityPlayerHooksConfig.MainThreadJobSpin ? HookFlags.JobWait : HookFlags.None);
         if (flags == HookFlags.None)
             return;
         lock (Sync)
@@ -107,6 +116,8 @@ internal static class PlayerHooks
 
         if ((flags & HookFlags.JobSignal) != HookFlags.None)
             ReportJobSignal(init(HookFlags.JobSignal));
+        if ((flags & HookFlags.JobWait) != HookFlags.None)
+            ReportJobWait(init(HookFlags.JobWait));
         // Must run on the main thread: native init records its device as the one whose deletes stay immediate.
         if ((flags & HookFlags.GraphicsJobs) != HookFlags.None)
             ReportGraphicsJobs(init(HookFlags.GraphicsJobs));
@@ -121,6 +132,16 @@ internal static class PlayerHooks
         if (status != PlayerStatus.Success)
             Debug.LogWarning(LogPrefix + "JobSignalBatching native init returned " + status
                 + " (0x" + ((int)status).ToString("X8") + "); original signal behavior preserved.");
+    }
+
+    private static void ReportJobWait(PlayerStatus status)
+    {
+        const string name = nameof(MonoMod.UnityPlayerHooksConfig.MainThreadJobSpin);
+        if (status == PlayerStatus.JobWaitFewProcessors)
+            Debug.Log(LogPrefix + name + " off: the game can use fewer than 4 logical processors.");
+        else if (status != PlayerStatus.Success)
+            Debug.LogWarning(LogPrefix + name + " native init returned " + status
+                + " (0x" + ((int)status).ToString("X8") + "); the main thread sleeps on job waits as before.");
     }
 
     private static void ReportGraphicsJobs(PlayerStatus status)
