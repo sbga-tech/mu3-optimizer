@@ -12,7 +12,7 @@ static class SwitchCheck
 
     sealed record Arm(string Name, string[] Enabled);
 
-    public static int Run(string inputPath, string modPath, string workPath)
+    public static (List<string> Links, List<string> Switches, int Arms) Run(string inputPath, string modPath, string workPath)
     {
         var input = Path.GetFullPath(inputPath);
         var mod = Path.GetFullPath(modPath);
@@ -40,17 +40,20 @@ static class SwitchCheck
             if (!RunSelf(job.Args, job.Ini, Path.Combine(work, job.Name + ".log")))
                 lock (failed) failed.Add(job.Name);
         });
-        foreach (var name in failed.Order(StringComparer.Ordinal))
-            Console.WriteLine($"FAIL {name}: MonoMod failed; see {Path.Combine(work, name + ".log")}");
         if (failed.Count > 0)
-            return 1;
+        {
+            var links = failed.Order(StringComparer.Ordinal)
+                .Select(name => $"{name}: MonoMod failed; see {Path.Combine(work, name + ".log")}")
+                .ToList();
+            return (links, [], arms.Count);
+        }
 
         Dictionary<string, string> baseline;
         using (var module = ModuleDefinition.ReadModule(empty))
             baseline = TypeShapes.Fingerprints(module);
 
         var byName = switches.ToDictionary(item => item.Name);
-        var violations = 0;
+        var violations = new List<string>();
         foreach (var arm in arms)
         {
             var enabled = arm.Enabled.Select(name => byName[name]).ToArray();
@@ -61,20 +64,13 @@ static class SwitchCheck
 
             var (changed, removed) = Compare(baseline, Path.Combine(work, arm.Name + ".dll"));
             var unexpected = moduleWide ? [] : changed.Where(name => !Covered(name, allowed)).ToArray();
-            var problems = removed.Select(name => "removed " + name)
-                .Concat(unexpected.Select(name => "unexpected change " + name))
-                .ToList();
+            violations.AddRange(removed.Select(name => $"{arm.Name}: removed {name}"));
+            violations.AddRange(unexpected.Select(name => $"{arm.Name}: unexpected change {name}"));
             if (enabled.Length == 1 && enabled[0].Targets.Count > 0 &&
                 !changed.Any(name => Covered(name, enabled[0].Targets)))
-                problems.Add("changed none of its patch targets");
-
-            var scope = moduleWide ? "module-wide" : $"{allowed.Count} allowed";
-            Console.WriteLine($"{(problems.Count == 0 ? "ok  " : "FAIL")} {arm.Name}: {changed.Count} changed, {scope}");
-            foreach (var problem in problems)
-                Console.WriteLine("       " + problem);
-            violations += problems.Count;
+                violations.Add($"{arm.Name}: changed none of its patch targets");
         }
-        return violations == 0 ? 0 : 1;
+        return ([], violations, arms.Count);
     }
 
     static (List<string> Changed, List<string> Removed) Compare(Dictionary<string, string> baseline, string candidatePath)

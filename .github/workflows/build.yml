@@ -38,6 +38,14 @@ jobs:
           token: ${{ secrets.MU3_REFERENCE_PAT }}
           path: mu3-reference
 
+      - name: Checkout Mu3Reference game versions
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.MU3_REFERENCE_REPO }}
+          token: ${{ secrets.MU3_REFERENCE_PAT }}
+          ref: source
+          path: mu3-reference-source
+
       - name: Install native cross compiler
         run: |
           sudo apt-get update

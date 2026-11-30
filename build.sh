@@ -22,6 +22,8 @@ readonly DOCKER="docker"
 readonly MANAGED_OUTPUT="bin/$CONFIGURATION/net35"
 readonly TOOL_PROJECT="tools/MonoModTool/MonoModTool.csproj"
 readonly TOOL="tools/MonoModTool/bin/$CONFIGURATION/net8.0/MonoModTool.dll"
+readonly GAME_VERSIONS_ROOT="../mu3-reference-source"
+readonly GAME_VERSIONS=(1.50 1.52 1.55 1.60)
 readonly WORKFLOW_ROOT="$ROOT/../mu3-workflow"
 readonly ENDPOINT="${MU3_ENDPOINT:-$ROOT/../.omp/current-endpoint.json}"
 ENDPOINT_HOST=
@@ -41,9 +43,11 @@ Usage: ./build.sh [all|build-assets|build-native|build-main|patch|check|deploy S
   build-main    Collect native DLLs, then build Steroid.sln in the pinned
                 .NET SDK container using UnityAssets/Build and Native/Build.
   patch         Apply both MonoMod assemblies in the pinned .NET SDK container.
-  check         Run the native host tests, build-main, and the switch check:
-                every switch off must match an empty MonoMod pass, and each
-                switch alone may change only the game types it patches.
+  check         Run the native host tests, build-main, and the mod check on
+                every supported game version: the mods apply, every switch
+                off matches an empty MonoMod pass, each switch alone changes
+                only the game types it patches, and a replaced game method
+                is the same in every version.
   deploy SESSION
                 Copy both .mm.dll files into an idle mu3perf session's
                 monomod folder and print local and remote SHA-256.
@@ -160,6 +164,7 @@ build_assets() {
 run_dotnet() {
     require_command "$DOCKER"
     [[ -d "$ROOT/../mu3-reference" ]] || fail "mu3-reference not found beside this repository"
+    [[ -d "$ROOT/$GAME_VERSIONS_ROOT" ]] || fail "the source branch of mu3-reference not found at $ROOT/$GAME_VERSIONS_ROOT"
 
     local uid gid nuget_packages
     uid="$(id -u)"
@@ -180,6 +185,7 @@ run_dotnet() {
         --env DOTNET_NOLOGO=1 \
         --volume "$ROOT:/workspace/mu3-optimizer" \
         --volume "$ROOT/../mu3-reference:/workspace/mu3-reference" \
+        --volume "$ROOT/$GAME_VERSIONS_ROOT:/workspace/mu3-reference-source:ro" \
         --volume "$nuget_packages:/nuget" \
         --workdir /workspace/mu3-optimizer \
         --entrypoint /usr/share/dotnet/dotnet \
@@ -305,16 +311,15 @@ test_native() {
     done
 }
 
-check_switches() {
+check_mods() {
     local stem
     build_tool
-    rm -rf "${ROOT:?}/obj/switch-check"
+    rm -rf "${ROOT:?}/obj/check"
     for stem in Assembly-CSharp AMDaemon.NET; do
-        printf 'Switch check: %s\n' "$stem"
         run_dotnet "$TOOL" check \
-            "$MANAGED_OUTPUT/$stem.dll" \
             "$MANAGED_OUTPUT/$stem.Steroid.mm.dll" \
-            "obj/switch-check/$stem"
+            "obj/check/$stem" \
+            "${GAME_VERSIONS[@]/#/$GAME_VERSIONS_ROOT/}"
     done
 }
 
@@ -378,7 +383,7 @@ case "$command" in
     check)
         test_native
         build_main
-        check_switches
+        check_mods
         ;;
     deploy) deploy "${2:-}" ;;
     -h|--help|help) usage ;;

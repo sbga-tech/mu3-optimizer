@@ -1,10 +1,10 @@
 # MU3 Optimizer
 
-MU3 Optimizer is a set of MonoMod patches for MU3 sddt160. The patches cut down the rendering and CPU work the game does during play, avoid a lot of throwaway memory allocations, and shorten the wait at login. Each patch has its own switch in `mu3.ini`, so you can turn off anything you don't want.
+MU3 Optimizer is a set of MonoMod patches for MU3. The patches cut down the rendering and CPU work the game does during play, avoid a lot of throwaway memory allocations, and shorten the wait at login. Each patch has its own switch in `mu3.ini`, so you can turn off anything you don't want.
 
 ## Compatibility
 
-- Game assembly: MU3 sddt160
+- Game version: MU3 1.50, 1.52, 1.55, 1.60
 - Runtime: .NET Framework 3.5
 - Patch loader: MonoMod through BepInEx
 - GPU text path: Windows Direct3D 11
