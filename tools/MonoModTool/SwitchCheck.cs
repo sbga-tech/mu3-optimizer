@@ -12,14 +12,15 @@ static class SwitchCheck
 
     sealed record Arm(string Name, string[] Enabled);
 
-    public static (List<string> Links, List<string> Switches, int Arms) Run(string inputPath, string modPath, string workPath)
+    public static (List<string> Links, List<string> Switches, int Arms) Run(
+        string inputPath, string modPath, string workPath, GameVersions table, string version)
     {
         var input = Path.GetFullPath(inputPath);
         var mod = Path.GetFullPath(modPath);
         var work = Path.GetFullPath(workPath);
         Directory.CreateDirectory(work);
 
-        var (switches, anyTargets) = ReadSwitches(mod);
+        var (switches, anyTargets) = ReadSwitches(mod, table, version);
         var arms = new List<Arm> { new("all-off", []) };
         arms.AddRange(switches.Select(item => new Arm(item.Name, [item.Name])));
         arms.Add(new Arm("all-on", switches.Select(item => item.Name).ToArray()));
@@ -108,7 +109,7 @@ static class SwitchCheck
         }
     }
 
-    static (List<Switch> Switches, HashSet<string> AnyTargets) ReadSwitches(string modPath)
+    static (List<Switch> Switches, HashSet<string> AnyTargets) ReadSwitches(string modPath, GameVersions table, string version)
     {
         using var module = ModuleDefinition.ReadModule(modPath);
         var patchConfig = TypeShapes.Find(module, "MonoMod.PatchConfig")
@@ -133,8 +134,9 @@ static class SwitchCheck
         foreach (var type in TypeShapes.All(module))
         {
             var typeFlags = TypeAncestors(type).SelectMany(Flags).ToArray();
+            var applies = table.Applies(type, version);
             var patch = type.CustomAttributes.FirstOrDefault(attribute => attribute.AttributeType.FullName == "MonoMod.MonoModPatch");
-            if (patch != null)
+            if (patch != null && applies)
             {
                 var target = ((string)patch.ConstructorArguments[0].Value).Replace("global::", "").Replace('+', '/');
                 var memberFlags = type.Methods.SelectMany(method => Flags(method))
@@ -145,7 +147,7 @@ static class SwitchCheck
 
             foreach (var method in type.Methods)
             {
-                if (method.CustomAttributes.Any(attribute => attribute.AttributeType.FullName is
+                if (applies && method.CustomAttributes.Any(attribute => attribute.AttributeType.FullName is
                         "MonoMod.OnStateEnterAttribute" or "MonoMod.OnStateLeaveAttribute"))
                     Add(typeFlags.Concat(Flags(method)).Distinct(), method.Parameters[0].ParameterType.FullName);
 
@@ -160,13 +162,13 @@ static class SwitchCheck
         return (switches, targets[AnyPatchEnabled]);
     }
 
-    static IEnumerable<TypeDefinition> TypeAncestors(TypeDefinition type)
+    internal static IEnumerable<TypeDefinition> TypeAncestors(TypeDefinition type)
     {
         for (var current = type; current != null; current = current.DeclaringType)
             yield return current;
     }
 
-    static IEnumerable<string> Flags(ICustomAttributeProvider provider) => provider.CustomAttributes
+    internal static IEnumerable<string> Flags(ICustomAttributeProvider provider) => provider.CustomAttributes
         .Where(attribute => attribute.AttributeType.FullName == "MonoMod.MonoModIfFlag")
         .Select(attribute => (string)attribute.ConstructorArguments[0].Value);
 

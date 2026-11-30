@@ -12,7 +12,9 @@ static partial class MonoModRules
     internal static void InitializePatch()
     {
         var module = GetCurrentRulesModule();
-        RequireSingleMemberOwners(module, GetCurrentModder().Module);
+        var target = GetCurrentModder().Module;
+        ApplyGameVersion(module, target);
+        RequireSingleMemberOwners(module, target);
         var patchConfig = module.GetType("MonoMod.PatchConfig") ??
                           throw new InvalidOperationException("MonoMod.PatchConfig not found in " + module.Name);
 
@@ -142,9 +144,6 @@ static partial class MonoModRules
         return false;
     }
 
-    // MonoMod keeps one body per target member: a second patch type that wraps the
-    // same method reuses the first orig_ and silently drops the first wrapper. Any
-    // switch combination is valid, so ownership is checked regardless of flags.
     private static void RequireSingleMemberOwners(ModuleDefinition mod, ModuleDefinition target)
     {
         var owners = new Dictionary<string, string>();
@@ -152,7 +151,8 @@ static partial class MonoModRules
         foreach (var type in mod.Types)
         {
             if (type.Name == "<Module>" || type.Namespace == "MonoMod" || type.Namespace.StartsWith("MonoMod.")
-                || HasAttribute(type, "MonoMod.MonoModIgnore") || target.GetType(type.GetPatchFullName()) == null)
+                || HasAttribute(type, "MonoMod.MonoModIgnore") || IsForOtherGameVersion(type)
+                || target.GetType(type.GetPatchFullName()) == null)
                 continue;
             CollectWrittenMembers(type, type.FullName, target, owners, conflicts);
         }

@@ -9,7 +9,7 @@ static class ReplacedBodies
     const string OriginalPrefix = "orig_";
     static readonly Regex CompilerGenerated = new(@"<[^<>\s]*>[\w$]+", RegexOptions.Compiled);
 
-    public static (List<string> Findings, int Count) Run(string modPath, IReadOnlyList<GameVersion> versions)
+    public static (List<string> Findings, int Count) Run(string modPath, IReadOnlyList<GameVersion> versions, GameVersions table)
     {
         using var mod = ModuleDefinition.ReadModule(modPath);
         var games = versions.Select(version => ModuleDefinition.ReadModule(version.Assembly)).ToArray();
@@ -24,6 +24,11 @@ static class ReplacedBodies
                 if (attribute == null)
                     continue;
                 var target = ((string)attribute.ConstructorArguments[0].Value).Replace("global::", "").Replace('+', '/');
+                var covered = Enumerable.Range(0, versions.Count)
+                    .Where(index => table.Applies(patch, versions[index].Name))
+                    .ToArray();
+                if (covered.Length == 0)
+                    continue;
                 var wrapped = patch.Methods
                     .Where(method => method.Name.StartsWith(OriginalPrefix, StringComparison.Ordinal))
                     .Select(method => method.Name[OriginalPrefix.Length..])
@@ -36,31 +41,32 @@ static class ReplacedBodies
                         method.CustomAttributes.Any(item => item.AttributeType.FullName == "MonoMod.MonoModIgnore"))
                         continue;
 
-                    var originals = types
-                        .Select(byName => byName.TryGetValue(target, out var type) ? Original(type, method) : null)
+                    var originals = covered
+                        .Select(index => types[index].TryGetValue(target, out var type) ? Original(type, method) : null)
                         .ToArray();
                     if (originals.All(original => original == null))
                         continue;
 
                     count++;
+                    var newest = versions[covered[^1]].Name;
                     var compiledAgainst = originals[^1] == null ? null : Text(originals[^1]!);
                     var absent = new List<string>();
                     var different = new List<string>();
                     for (var index = 0; index < originals.Length - 1; index++)
                     {
                         if (originals[index] == null)
-                            absent.Add(versions[index].Name);
+                            absent.Add(versions[covered[index]].Name);
                         else if (Text(originals[index]!) != compiledAgainst)
-                            different.Add(versions[index].Name);
+                            different.Add(versions[covered[index]].Name);
                     }
 
                     var name = $"{target}::{method.Name} ({patch.Name})";
                     if (compiledAgainst == null)
-                        findings.Add($"{name}: no original in {versions[^1].Name}");
+                        findings.Add($"{name}: no original in {newest}");
                     if (absent.Count > 0)
                         findings.Add($"{name}: no original in {string.Join(", ", absent)}");
                     if (different.Count > 0)
-                        findings.Add($"{name}: original differs from {versions[^1].Name} in {string.Join(", ", different)}");
+                        findings.Add($"{name}: original differs from {newest} in {string.Join(", ", different)}");
                 }
             }
             return (findings, count);
