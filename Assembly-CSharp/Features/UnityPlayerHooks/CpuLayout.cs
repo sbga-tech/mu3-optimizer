@@ -11,7 +11,6 @@ internal static class CpuLayout
     private const int EntryHeaderSize = 8;
     private const int CpuSetEntrySize = 20;
     private const uint CpuSetInformationType = 0;
-    private const string Untested = ", a layout it has not been tested on";
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
@@ -72,13 +71,13 @@ internal static class CpuLayout
         }
 
         if (severalGroups)
-            return "this PC has more than 64 logical processors" + Untested;
+            return "this PC has more than 64 logical processors";
         if (coreTypes.Count > 1)
-            return "its cores are of different types" + Untested;
+            return "its cores are of different types";
         if (cacheGroups.Count > 1)
-            return "its cores are split into more than one cache group" + Untested;
+            return "its cores are split into more than one cache group";
         if (cores.Count > MaximumCores)
-            return "it has more than " + MaximumCores + " cores" + Untested;
+            return "it has more than " + MaximumCores + " cores";
         if (logical < MinimumLogical)
             return "the game can use fewer than " + MinimumLogical + " logical processors";
         return null;
