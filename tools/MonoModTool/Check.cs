@@ -56,12 +56,14 @@ static class Check
                 applied++;
         }
         var (bodies, replaced) = ReplacedBodies.Run(mod, versions, table);
+        var (enums, enumCount) = EnumValues.Run(mod, versions, table);
 
         var failed = 0;
         failed += Report("versions", $"{table.Names.Count} builds in the table", builds);
         failed += Report("links", $"applies to {applied} of {versions.Length} versions", links);
         failed += Report("switches", $"{arms} arms on {applied} of {versions.Length} versions", switches);
         failed += Report("replaced-bodies", $"{replaced} replaced methods", bodies);
+        failed += Report("enums", $"{enumCount} game enums", enums);
         return failed == 0 ? 0 : 1;
     }
 
