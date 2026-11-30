@@ -33,6 +33,39 @@ static class GameVersion
 {
     public const string Assembly = "Assembly-CSharp";
 
+    [GameBuild("143fedfc-6e67-4f1c-a4b1-873525340965")]
+    public const string V130 = "1.30.00";
+
+    [GameBuild("916bad3d-3885-49d9-b37f-1fb0253d2907")]
+    public const string V131 = "1.31.00";
+
+    [GameBuild("9c1dac3f-5308-437c-ac86-a35c61613a6f")]
+    public const string V132 = "1.32.00";
+
+    [GameBuild("b64567fb-1a00-4488-aa2f-58431f23ad37")]
+    public const string V135 = "1.35.00";
+
+    [GameBuild("aa28e564-18ae-4065-a3b6-6643e6cfb146")]
+    public const string V13501 = "1.35.01";
+
+    [GameBuild("ec5b3b7c-b5c6-4269-9551-04b2ab08c327")]
+    public const string V136 = "1.36.00";
+
+    [GameBuild("d9db781d-39ad-480c-b169-3b3bfdf6a157")]
+    public const string V137 = "1.37.00";
+
+    [GameBuild("97eec673-8739-4069-80ca-19fdc7371f2b")]
+    public const string V138 = "1.38.00";
+
+    [GameBuild("2ec2eaee-a1a6-4e05-a4b2-d4b9e68c2347")]
+    public const string V139 = "1.39.00";
+
+    [GameBuild("16bf9c49-5907-4365-b47e-e426821bbf7a")]
+    public const string V140 = "1.40.00";
+
+    [GameBuild("ae659304-37bd-4c10-9579-19bb1a631d51")]
+    public const string V145 = "1.45.00";
+
     [GameBuild("250f9bfe-c166-4b75-b38d-8f1868dad6ee")]
     public const string V150 = "1.50.00";
 

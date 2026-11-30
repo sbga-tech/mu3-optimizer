@@ -14,6 +14,7 @@ using UnityEngine;
 namespace MU3.Mod.AsyncLoginRequests;
 
 [MonoModIfFlag(nameof(PatchConfig.AsyncLoginRequests))]
+[SinceGameVersion(GameVersion.V150)]
 [MonoModPatch("global::MU3.Scene_25_Login")]
 public class Scene_25_LoginPatch : Scene_25_Login
 {

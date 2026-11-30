@@ -23,7 +23,10 @@ readonly MANAGED_OUTPUT="bin/$CONFIGURATION/net35"
 readonly TOOL_PROJECT="tools/MonoModTool/MonoModTool.csproj"
 readonly TOOL="tools/MonoModTool/bin/$CONFIGURATION/net8.0/MonoModTool.dll"
 readonly GAME_VERSIONS_ROOT="../mu3-reference-source"
-readonly GAME_VERSIONS=(1.50.00 1.51.00 1.52.00 1.55.00 1.60.00)
+readonly GAME_VERSIONS=(
+    1.30.00 1.31.00 1.32.00 1.35.00 1.35.01 1.36.00 1.37.00 1.38.00 1.39.00 1.40.00 1.45.00
+    1.50.00 1.51.00 1.52.00 1.55.00 1.60.00
+)
 readonly WORKFLOW_ROOT="$ROOT/../mu3-workflow"
 readonly ENDPOINT="${MU3_ENDPOINT:-$ROOT/../.omp/current-endpoint.json}"
 ENDPOINT_HOST=

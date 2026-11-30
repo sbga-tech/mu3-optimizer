@@ -4,7 +4,7 @@ MU3 Optimizer is a set of MonoMod patches for MU3. The patches cut down the rend
 
 ## Compatibility
 
-- Game version: MU3 1.50 to 1.60
+- Game version: MU3 1.30 to 1.60
 - Runtime: .NET Framework 3.5
 - Patch loader: MonoMod through BepInEx
 - GPU text path: Windows Direct3D 11
@@ -150,6 +150,8 @@ The server can still enforce its own page size, and bigger responses use more me
 After your basic user record arrives, the game fetches the rest of your data one request at a time and waits for each response before sending the next. This patch sends the requests that don't depend on each other at the same time and keeps the ones that do in their original order.
 
 Everything still runs on the game's main thread. The patch only overlaps the waiting. A network error stops the group it happens in, and how much time you save depends on how many parallel requests the server accepts.
+
+It needs game version 1.50 or later; on older versions the game logs in the usual way.
 
 ## Note and lane patches
 
