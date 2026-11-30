@@ -6,5 +6,6 @@ pub const JOB_SIGNAL: i32 = 0x00020000;
 pub const GRAPHICS_JOBS: i32 = 0x00030000;
 pub const GPU_SKINNING: i32 = 0x00040000;
 pub const JOB_WAIT: i32 = 0x00050000;
+pub const JOB_WORKERS: i32 = 0x00060000;
 pub const PLAYER: i32 = 0x00000000;
 pub const ERR_INVALID_FEATURE: i32 = PLAYER | 1;

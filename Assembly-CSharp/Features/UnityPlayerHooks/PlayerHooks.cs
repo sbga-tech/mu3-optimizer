@@ -18,7 +18,8 @@ internal static class PlayerHooks
         JobSignal = 2,
         GraphicsJobs = 4,
         GpuSkinning = 8,
-        JobWait = 16
+        JobWait = 16,
+        JobWorkers = 32
     }
 
     // Match the encoded i32 statuses in Native/mu3player/src/status.zig:
@@ -59,6 +60,14 @@ internal static class PlayerHooks
         JobWaitMinHookFailed = 0x00050005,
         JobWaitHookFailed = 0x00050006,
         JobWaitFewProcessors = 0x00050007,
+        JobWorkersUnsupported = 0x00060001,
+        JobWorkersAlreadyAttempted = 0x00060002,
+        JobWorkersInvalidPlayerImage = 0x00060003,
+        JobWorkersTargetResolutionFailed = 0x00060004,
+        JobWorkersMinHookFailed = 0x00060005,
+        JobWorkersHookFailed = 0x00060006,
+        JobWorkersQueueUnavailable = 0x00060007,
+        JobWorkersEventFailed = 0x00060008,
         InvalidFeature = 0x00000001
     }
 
@@ -69,6 +78,16 @@ internal static class PlayerHooks
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate PlayerStatus ShutdownDelegate();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WorkerCounts
+    {
+        public uint Started;
+        public uint Active;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate PlayerStatus JobWorkersDelegate(uint shrink, out WorkerCounts counts);
 
     private static readonly object Sync = new object();
     private static bool _started;
@@ -85,7 +104,8 @@ internal static class PlayerHooks
             | (MonoMod.UnityPlayerHooksConfig.JobSignalBatching ? HookFlags.JobSignal : HookFlags.None)
             | (MonoMod.UnityPlayerHooksConfig.GraphicsJobs ? HookFlags.GraphicsJobs : HookFlags.None)
             | (MonoMod.UnityPlayerHooksConfig.GpuSkinning ? HookFlags.GpuSkinning : HookFlags.None)
-            | (MonoMod.UnityPlayerHooksConfig.MainThreadJobSpin ? HookFlags.JobWait : HookFlags.None);
+            | (MonoMod.UnityPlayerHooksConfig.MainThreadJobSpin ? HookFlags.JobWait : HookFlags.None)
+            | (MonoMod.UnityPlayerHooksConfig.DynamicJobWorkers ? HookFlags.JobWorkers : HookFlags.None);
         if (flags == HookFlags.None)
             return;
         lock (Sync)
@@ -118,6 +138,8 @@ internal static class PlayerHooks
             ReportJobSignal(init(HookFlags.JobSignal));
         if ((flags & HookFlags.JobWait) != HookFlags.None)
             ReportJobWait(init(HookFlags.JobWait));
+        if ((flags & HookFlags.JobWorkers) != HookFlags.None)
+            StartJobWorkers(module.GetFunction<JobWorkersDelegate>("mu3_player_job_workers"));
         // Must run on the main thread: native init records its device as the one whose deletes stay immediate.
         if ((flags & HookFlags.GraphicsJobs) != HookFlags.None)
             ReportGraphicsJobs(init(HookFlags.GraphicsJobs));
@@ -142,6 +164,32 @@ internal static class PlayerHooks
         else if (status != PlayerStatus.Success)
             Debug.LogWarning(LogPrefix + name + " native init returned " + status
                 + " (0x" + ((int)status).ToString("X8") + "); the main thread sleeps on job waits as before.");
+    }
+
+    private static void StartJobWorkers(JobWorkersDelegate start)
+    {
+        const string name = nameof(MonoMod.UnityPlayerHooksConfig.DynamicJobWorkers);
+        string unsupported;
+        try
+        {
+            unsupported = CpuLayout.Unsupported();
+        }
+        catch (Exception exception)
+        {
+            Debug.LogError(LogPrefix + name + " could not read the processor layout; all job workers kept: " + exception);
+            return;
+        }
+
+        var status = start(unsupported == null ? 1u : 0u, out var counts);
+        if (status != PlayerStatus.Success)
+            Debug.LogWarning(LogPrefix + name + " native init returned " + status
+                + " (0x" + ((int)status).ToString("X8") + "); all job workers kept.");
+        else if (counts.Active < counts.Started)
+            Debug.Log(LogPrefix + name + " job workers: " + counts.Active + " of " + counts.Started + " active.");
+        else if (unsupported != null)
+            Debug.Log(LogPrefix + name + " job workers: all " + counts.Started + " kept: " + unsupported + ".");
+        else
+            Debug.Log(LogPrefix + name + " job workers: all " + counts.Started + " kept (4 or fewer logical processors).");
     }
 
     private static void ReportGraphicsJobs(PlayerStatus status)

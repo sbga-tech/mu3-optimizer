@@ -4,6 +4,7 @@ const gpu_skinning = @import("gpu_skinning.zig");
 const graphics_jobs = @import("graphics_jobs.zig");
 const job_signal = @import("job_signal.zig");
 const job_wait = @import("job_wait.zig");
+const job_workers = @import("job_workers.zig");
 const status = @import("status.zig");
 comptime {
     if (@sizeOf(*anyopaque) != 8) @compileError("Player hooks require 64-bit pointers");
@@ -31,4 +32,8 @@ pub export fn mu3_player_init(feature: u32) i32 {
 /// Only GPU waits need explicit teardown; the job hooks stay installed.
 export fn mu3_player_shutdown() i32 {
     return gpu_wait.shutdown();
+}
+
+export fn mu3_player_job_workers(shrink: u32, counts: *job_workers.Counts) i32 {
+    return job_workers.start(shrink != 0, counts);
 }

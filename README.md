@@ -89,6 +89,7 @@ GraphicsJobs=1
 ; Turns on Unity's GPU skinning for characters after startup; off by default.
 GpuSkinning=0
 MainThreadJobSpin=1
+DynamicJobWorkers=1
 
 [Optimization.LowLatency]
 ReflexAntiLag=1
@@ -200,7 +201,7 @@ Every call the game makes into AMDaemon goes through a small wrapper that create
 
 `UnityPlayerHooks` patches places inside Unity's own engine code, which a normal MonoMod patch can't reach. The hooks come from a native library embedded in the mod and are installed right after the game starts. Set `UnityPlayerHooks=0` to turn them all off, or turn each one off separately under `[Optimization.UnityPlayerHooks]`.
 
-The hooks find their targets by scanning for known code patterns. `GpuFenceWait` and `JobSignalBatching` support both the regular and the development build of the Unity 5.6.4f1 x64 player; `GraphicsJobs`, `GpuSkinning` and `MainThreadJobSpin` recognise only the regular build. If a hook can't find its target exactly, it is skipped with a warning in the log and Unity's original code runs.
+The hooks find their targets by scanning for known code patterns. `GpuFenceWait` and `JobSignalBatching` support both the regular and the development build of the Unity 5.6.4f1 x64 player; `GraphicsJobs`, `GpuSkinning`, `MainThreadJobSpin` and `DynamicJobWorkers` recognise only the regular build. If a hook can't find its target exactly, it is skipped with a warning in the log and Unity's original code runs.
 
 ### `GpuFenceWait`
 
@@ -237,6 +238,14 @@ It is off by default.
 When the main thread needs the result of jobs that worker threads are already running, Unity puts it to sleep until the last one finishes, while worker threads in the same situation keep checking without sleeping. Many of these waits last only a few microseconds, so the main thread often goes to sleep just before the result arrives and then takes time to wake up. With this setting the main thread keeps checking for up to 10 microseconds, and picks up any new job that appears in the meantime; if the jobs are still running after that, it sleeps as before. The same jobs run with the same results.
 
 In testing on an 8-core, 16-thread processor, frames took about 3 % less time, and the game used slightly more processor time. When the game can use fewer than 4 logical processors, checking would take time away from the workers the main thread is waiting for, so Unity's normal wait stays and the log says so.
+
+### `DynamicJobWorkers`
+
+Unity starts one worker thread for every logical processor but one, so an 8-core, 16-thread processor gets 15. This game gives them too little work to keep that many busy, and waking them all costs more time than they save. Many of them also land on the same cores as the main and render threads. With this setting, the game keeps 3 workers working and lets the rest sleep until it closes. Unity also splits its work into pieces for 3 workers. The same jobs run with the same results.
+
+It decides once, when the game starts, from the processor it finds and the number of workers Unity started, and keeps that number until the game closes. It does nothing when Unity started 3 workers or fewer (4 or fewer logical processors), when the game can use fewer than 4 logical processors, before Windows 10, and on processors it has not been tested on: more than 8 cores, cores of different types (such as Intel's P-cores and E-cores), cores split into more than one cache group (such as Ryzen processors with two CCDs), and PCs with more than 64 logical processors. The game log shows how many workers it kept, or why it kept them all.
+
+In testing without a frame cap on an 8-core, 16-thread processor, frames took about 16 % less time, and the game used less processor time. Frames were also faster with busy programs running alongside, both constant and in bursts. Loading and closing took as long as before. With a 60 FPS cap, the game used about 10 % less processor time. With `VSync=1` on a 240 Hz screen, frames reached the screen about 0.25 ms later.
 
 ## Low latency
 

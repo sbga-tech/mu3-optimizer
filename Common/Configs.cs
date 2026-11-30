@@ -114,6 +114,9 @@ namespace MonoMod
 
         [IniField("Optimization.UnityPlayerHooks", nameof(MainThreadJobSpin), 1)]
         public static bool MainThreadJobSpin;
+
+        [IniField("Optimization.UnityPlayerHooks", nameof(DynamicJobWorkers), 1)]
+        public static bool DynamicJobWorkers;
     }
 
     [IniConfig]

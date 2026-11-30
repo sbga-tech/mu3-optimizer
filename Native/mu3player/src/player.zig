@@ -68,6 +68,13 @@ pub const JobWaitTargets = struct {
     signal_on_finish: u32,
 };
 
+pub const JobWorkersTargets = struct {
+    wait: u32,
+    wait_return: u32,
+    shutdown: u32,
+    queue_slot: u32,
+};
+
 pub const swap_chain_offset: usize = 0x240;
 pub const swap_chain1_offset: usize = 0x248;
 pub const swap_chain2_offset: usize = 0x250;
@@ -429,6 +436,36 @@ const signal_on_finish = pattern(
         "48 8B 3A 49 8B E8 48 8B DA 48 8B F1 48 85 FF 0F 84",
 );
 
+const process_jobs = pattern(
+    "48 89 5C 24 08 57 48 83 EC 30 0F 29 74 24 20 48 8B D9 " ++
+        "F0 FF 41 4C " ++
+        "8B 41 50 83 F8 01 0F 84 A0 00 00 00 " ++
+        "66 0F 57 F6 48 8B 0B E8 ?? ?? ?? ?? " ++
+        "48 8B F8 48 85 C0 74 20 48 8B 48 20 E8 ?? ?? ?? ?? " ++
+        "41 B9 01 00 00 00 48 8B D7 4C 8D 40 01 48 8B CB E8 ?? ?? ?? ?? EB 60 " ++
+        "48 8B CB E8 ?? ?? ?? ?? 84 C0 75 54 " ++
+        "8B 43 50 83 F8 02 74 58 " ++
+        "8B 4B 48 8B 43 4C 3B C8 7D 39 " ++
+        "F0 FF 4B 4C 0F 1F 84 00 00 00 00 00 " ++
+        "8B 43 30 8D 48 FF 81 F9 00 00 00 80 74 19 F0 0F B1 4B 30 75 EB " ++
+        "85 C9 79 09 48 8D 4B 40 E8 ?? ?? ?? ?? " ++
+        "F0 83 0C 24 00 F0 FF 43 4C",
+);
+const wait_for_signal = pattern(
+    "40 53 48 83 EC 20 48 8B D9 48 8B 09 41 B8 01 00 00 00 83 CA FF FF 15 ?? ?? ?? ?? 85 C0 74 29",
+);
+const job_queue_shutdown = pattern(
+    "40 57 48 83 EC 20 8B 41 50 48 8B F9 85 C0 0F 85 8A 01 00 00 " ++
+        "48 89 5C 24 30 48 89 6C 24 38 33 ED 48 89 74 24 40 4C 89 64 24 48 " ++
+        "89 51 50 44 8B E5 39 69 20 76 63",
+);
+const create_job_queue = pattern(
+    "8D 58 FF 85 DB 78 14 81 FB 80 00 00 00 7E 07 " ++
+        "BB 80 00 00 00 EB 0A 83 FB 01 7D 05 BB 01 00 00 00 B9 70 00 00 00 E8 ?? ?? ?? ?? " ++
+        "48 85 C0 74 3D 48 89 7C 24 30 41 83 C9 FF 41 B8 00 00 04 00 8B D3 48 8B C8 " ++
+        "48 89 74 24 28 C7 44 24 20 03 00 00 00 E8 ?? ?? ?? ?? 48 89 05 ?? ?? ?? ??",
+);
+
 const RelativeOperand = struct { displacement: usize, instruction_end: usize };
 const pop_context_operand: RelativeOperand = .{ .displacement = 0x24, .instruction_end = 0x28 };
 const push_context_operand: RelativeOperand = .{ .displacement = 0x53, .instruction_end = 0x57 };
@@ -449,6 +486,8 @@ const qualifier_settings_call: RelativeOperand = .{ .displacement = 0x19, .instr
 const present_swap_chain_operand: RelativeOperand = .{ .displacement = 5, .instruction_end = 9 };
 const job_group_signal_call: RelativeOperand = .{ .displacement = 21, .instruction_end = 25 };
 const job_group_wait_import: RelativeOperand = .{ .displacement = 43, .instruction_end = 47 };
+const process_jobs_wait_call: RelativeOperand = .{ .displacement = 0x9E, .instruction_end = 0xA2 };
+const create_queue_store_operand: RelativeOperand = .{ .displacement = 0x58, .instruction_end = 0x5C };
 
 const Headers = struct {
     image_size: u32,
@@ -625,6 +664,23 @@ pub const Image = struct {
         const target = try self.relativeTarget(code, site, job_group_signal_call);
         if (!signal_on_finish.matches(try self.codeAt(target, signal_on_finish.bytes.len))) return error.MissingPattern;
         return .{ .signal_on_finish = target };
+    }
+
+    pub fn resolveJobWorkers(self: Image) Error!JobWorkersTargets {
+        const loop = try self.find(process_jobs);
+        const loop_code = try self.codeAt(loop, process_jobs.bytes.len);
+        const wait = try self.relativeTarget(loop_code, loop, process_jobs_wait_call);
+        if (!wait_for_signal.matches(try self.codeAt(wait, wait_for_signal.bytes.len))) return error.MissingPattern;
+        const shutdown = try self.find(job_queue_shutdown);
+        const create = try self.find(create_job_queue);
+        const slot = try self.relativeTarget(try self.codeAt(create, create_job_queue.bytes.len), create, create_queue_store_operand);
+        if (!self.pointerSlot(slot)) return error.MissingPattern;
+        return .{
+            .wait = wait,
+            .wait_return = loop + @as(u32, process_jobs_wait_call.instruction_end),
+            .shutdown = shutdown,
+            .queue_slot = slot,
+        };
     }
 
     /// The destructor must call the TLS device getter, and the forward must read the same
