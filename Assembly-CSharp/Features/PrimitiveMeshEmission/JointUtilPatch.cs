@@ -31,14 +31,15 @@ public static class JointUtilPatch
         return _prim;
     }
 
-    [MonoModReplace]
+    public static extern float orig_getZColRear();
+
     public static float getZColRear()
     {
         var f = Time.frameCount;
         if (_zColRearFrame != f)
         {
             _zColRearFrame = f;
-            _zColRear = 40f - (float)Singleton<UserManager>.instance.userOption.currentSet.FieldWall * (13f / 32f);
+            _zColRear = orig_getZColRear();
         }
         return _zColRear;
     }
