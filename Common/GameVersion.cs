@@ -36,6 +36,9 @@ static class GameVersion
     [GameBuild("250f9bfe-c166-4b75-b38d-8f1868dad6ee")]
     public const string V150 = "1.50.00";
 
+    [GameBuild("36349864-aaab-4bb1-85ee-5a0fe0dd63f1")]
+    public const string V151 = "1.51.00";
+
     [GameBuild("40538f14-5de3-47ab-b04d-7282c5ced763")]
     public const string V152 = "1.52.00";
 

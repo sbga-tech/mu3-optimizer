@@ -4,7 +4,7 @@ MU3 Optimizer is a set of MonoMod patches for MU3. The patches cut down the rend
 
 ## Compatibility
 
-- Game version: MU3 1.50, 1.52, 1.55, 1.60
+- Game version: MU3 1.50 to 1.60
 - Runtime: .NET Framework 3.5
 - Patch loader: MonoMod through BepInEx
 - GPU text path: Windows Direct3D 11
