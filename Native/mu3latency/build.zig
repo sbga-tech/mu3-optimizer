@@ -21,6 +21,7 @@ pub fn build(b: *std.Build) void {
     player.addImport("win32", win32);
     module.addImport("player", player);
     module.linkSystemLibrary("kernel32", .{});
+    module.linkSystemLibrary("ole32", .{});
 
     const library = b.addLibrary(.{
         .name = "mu3latency",

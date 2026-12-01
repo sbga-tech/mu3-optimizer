@@ -130,5 +130,8 @@ namespace MonoMod
 
         [IniField("Optimization.LowLatency", nameof(WaitableSwapChain), 1)]
         public static bool WaitableSwapChain;
+
+        [IniField("Optimization.LowLatency", nameof(MinimumAudioPeriod), 0)]
+        public static bool MinimumAudioPeriod;
     }
 }

@@ -1,5 +1,6 @@
 const low_latency = @import("low_latency.zig");
 const flip_model = @import("flip_model.zig");
+const audio_period = @import("audio_period.zig");
 
 comptime {
     if (@sizeOf(*anyopaque) != 8) @compileError("mu3latency requires 64-bit pointers");
@@ -35,4 +36,16 @@ export fn mu3_flip_model_wait_state() i32 {
 
 export fn mu3_flip_model_wait() i32 {
     return flip_model.waitForFrame();
+}
+
+export fn mu3_audio_period_start(periods: *audio_period.Periods) i32 {
+    return audio_period.start(periods);
+}
+
+export fn mu3_audio_period_release() void {
+    audio_period.release();
+}
+
+export fn mu3_audio_period_detail() i32 {
+    return audio_period.lastDetail();
 }

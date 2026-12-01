@@ -95,6 +95,8 @@ DynamicJobWorkers=1
 ReflexAntiLag=1
 FlipModel=1
 WaitableSwapChain=1
+; Shortens the Windows audio engine period while the game runs; off by default.
+MinimumAudioPeriod=0
 ```
 
 ## Rendering and UI patches
@@ -251,7 +253,7 @@ In testing without a frame cap on an 8-core, 16-thread processor, frames took ab
 
 ## Low latency
 
-`LowLatency` shortens the time between the game's update and the frame reaching the screen. Its parts come from a native library embedded in the mod. Set `LowLatency=0` to turn them all off, or turn each one off separately under `[Optimization.LowLatency]`.
+`LowLatency` shortens the time between the game's update and the frame reaching the screen, and between a sound starting and it reaching the output device. Its parts come from a native library embedded in the mod. Set `LowLatency=0` to turn them all off, or turn each one off separately under `[Optimization.LowLatency]`.
 
 ### `ReflexAntiLag`
 
@@ -272,6 +274,14 @@ It finds Unity's swap chain by scanning for a known code pattern in the regular 
 With `VSync=1`, the game reads the controls and then waits for the screen to take the previous frame, so finished frames line up behind each other before they are shown. With this setting, each frame waits for the screen before the game reads the controls, and only one finished frame waits to be shown. In testing on a 240 Hz screen with `VSync=1`, frames reached the screen about 4.6 ms sooner.
 
 It needs `FlipModel` and `VSync=1`; without either, the setting does nothing.
+
+### `MinimumAudioPeriod`
+
+Windows mixes the sound of every program on an output device in fixed steps, usually 10 ms each, and every sound the game plays waits for those steps on its way to the device. With this setting, while the game runs, the mod asks Windows to use the shortest step the sound driver offers on the default output device. The game plays the same sounds; they come out sooner. In testing with a USB audio device whose steps are 10 ms by default and 7 ms at the shortest, hit sounds came out about 4 ms sooner, also with busy programs running alongside, no sound dropped out, and frames took as long as before.
+
+While the game runs, every other program playing on the same device, such as a browser, voice chat or system sounds, also uses the shorter step, and the Windows audio service uses about 1 ms more processor time per second. Windows returns to its usual step about 10 seconds after the game closes. Other output devices are not affected. If the default output device changes while the game runs, the new device keeps its usual step.
+
+The setting does nothing when the step is already at its shortest (for example because another program asked for it), when the driver offers no shorter step, and before Windows 10. The game log shows the step it asked for, or why it did nothing.
 
 ## Building
 
