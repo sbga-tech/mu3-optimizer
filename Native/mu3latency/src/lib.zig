@@ -51,10 +51,14 @@ export fn mu3_audio_period_detail() i32 {
     return audio_period.lastDetail();
 }
 
-export fn mu3_audio_queue_start() i32 {
-    return audio_queue.start();
+export fn mu3_audio_queue_start(steps_per_second: u32) i32 {
+    return audio_queue.start(steps_per_second);
 }
 
-export fn mu3_audio_queue_state(state: *audio_queue.State) void {
-    audio_queue.state(state);
+export fn mu3_audio_queue_chart(playing: u32, state: *audio_queue.State) void {
+    audio_queue.chart(playing != 0, state);
+}
+
+export fn mu3_audio_queue_excess() u32 {
+    return audio_queue.excess();
 }

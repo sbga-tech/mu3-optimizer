@@ -18,24 +18,19 @@ pub const ERR_COM: i32 = AUDIO_QUEUE | 3;
 pub const ERR_DEVICE: i32 = AUDIO_QUEUE | 4;
 pub const ERR_ACTIVATE: i32 = AUDIO_QUEUE | 5;
 pub const ERR_PROTECT: i32 = AUDIO_QUEUE | 6;
+pub const ERR_STEPS: i32 = AUDIO_QUEUE | 7;
 
-pub const PHASE_WAITING: u32 = 0;
-pub const PHASE_LEARNING: u32 = 1;
-pub const PHASE_ACTIVE: u32 = 2;
+pub const STATUS_NO_WRITER: u32 = 0;
+pub const STATUS_NO_PERIOD: u32 = 1;
+pub const STATUS_READY: u32 = 2;
 
 const Policy = struct {
-    const spare_ms = 1;
-    const memory_seconds = 30;
-    const measuring_seconds = 10;
-    const writer_quiet_ms = 100;
-    const queue_step_frames = 16;
-    const period_votes_needed = 16;
-    const period_votes_kept = 32;
+    const dropouts_per_hour = 1;
 };
 
-const ms_per_second = 1000;
-const settle_seconds = Policy.measuring_seconds + Policy.memory_seconds;
+const seconds_per_hour = 3600;
 const fallback_rate = 48000;
+const thread_query_set_win32_start_address = 9;
 
 const pe = struct {
     const new_header_field = 0x3C;
@@ -46,12 +41,22 @@ const pe = struct {
 };
 
 pub const State = extern struct {
-    phase: u32,
+    status: u32,
     period: u32,
+    period_hr: i32,
     queue: u32,
     rate: u32,
-    settle_seconds: u32,
+    chart_seconds: u32,
+    excess: u32,
 };
+
+extern "ntdll" fn NtQueryInformationThread(
+    thread: ?foundation.HANDLE,
+    class: i32,
+    information: *anyopaque,
+    length: u32,
+    returned: ?*u32,
+) callconv(.winapi) i32;
 
 const Client = audio.IAudioClient;
 const Render = audio.IAudioRenderClient;
@@ -66,6 +71,7 @@ var original_release: ?ReleaseFn = null;
 var cri_base: usize = 0;
 var cri_end: usize = 0;
 var qpc_per_second: i64 = 0;
+var steps_per_second: i32 = 0;
 
 var lock: w32.system.threading.RTL_SRWLOCK = .{ .Ptr = null };
 var queue: Queue = .{};
@@ -74,85 +80,119 @@ var queue: Queue = .{};
 /// A drop that is not a whole number of engine periods is a short pull: the engine got less than a period.
 const Queue = struct {
     client: ?*const Client = null,
-    thread: u32 = 0,
-    thread_write: i64 = 0,
+    writer: u32 = 0,
+    opener: u32 = 0,
+    foreign: u32 = 0,
     buffer: i32 = 0,
     rate: i32 = fallback_rate,
+    period: i32 = 0,
+    period_hr: i32 = 0,
     known: bool = false,
     after: i32 = 0,
     read: i32 = 0,
-    candidate: i32 = 0,
-    votes: i32 = 0,
-    period: i32 = 0,
     cap: i32 = 0,
     filled: bool = false,
+    chart: bool = false,
     second: i64 = 0,
-    seconds_seen: u32 = 0,
-    worst: [Policy.memory_seconds]i32 = @splat(std.math.minInt(i32)),
+    second_worst: ?i32 = null,
+    chart_seconds: u32 = 0,
+    worst_seconds: ?[]u32 = null,
 
-    fn reset(q: *Queue, client: *const Client, buffer: i32, rate: i32) void {
-        q.* = .{ .client = client, .thread = q.thread, .buffer = buffer, .rate = rate, .cap = buffer };
+    fn reset(q: *Queue, client: *const Client, buffer: i32, rate: i32, period: i32, period_hr: i32) void {
+        if (q.worst_seconds) |old| std.heap.page_allocator.free(old);
+        const worst_seconds = std.heap.page_allocator.alloc(u32, @intCast(buffer + 1)) catch null;
+        if (worst_seconds) |w| @memset(w, 0);
+        q.* = .{
+            .client = client,
+            .opener = k32.GetCurrentThreadId(),
+            .writer = if (q.writer == k32.GetCurrentThreadId()) 0 else q.writer,
+            .foreign = q.foreign,
+            .buffer = buffer,
+            .rate = rate,
+            .period = if (worst_seconds == null) 0 else period,
+            .period_hr = period_hr,
+            .cap = buffer,
+            .chart = q.chart,
+            .worst_seconds = worst_seconds,
+        };
+        if (q.chart and q.ready()) q.cap = q.chartQueue(null);
     }
 
-    fn framesIn(q: *const Queue, ms: i32) i32 {
-        return @divTrunc(q.rate * ms, ms_per_second);
+    fn ready(q: *const Queue) bool {
+        return q.client != null and q.writer != 0 and q.period != 0;
     }
 
-    fn margin(q: *const Queue) i32 {
-        return q.framesIn(Policy.spare_ms);
+    fn stepFrames(q: *const Queue) i32 {
+        return @divTrunc(q.rate + steps_per_second - 1, steps_per_second);
+    }
+
+    fn chartQueue(q: *const Queue, pending: ?i32) i32 {
+        const allowed: u64 = @as(u64, Policy.dropouts_per_hour) * q.chart_seconds / seconds_per_hour;
+        var exceeded: u64 = 0;
+        var covered: i32 = 0;
+        var level: i32 = q.buffer;
+        while (level > 0) : (level -= 1) {
+            exceeded += q.worst_seconds.?[@intCast(level)];
+            if (pending) |p| {
+                if (p == level) exceeded += 1;
+            }
+            if (exceeded > allowed) {
+                covered = level;
+                break;
+            }
+        }
+        return @min(q.period + @max(covered, q.stepFrames()), q.buffer);
+    }
+
+    fn clampShortfall(q: *const Queue, shortfall: i32) i32 {
+        return std.math.clamp(shortfall, 0, q.buffer);
+    }
+
+    fn closeSecond(q: *Queue) void {
+        const worst = q.second_worst orelse 0;
+        q.worst_seconds.?[@intCast(q.clampShortfall(worst))] += 1;
+        q.chart_seconds += 1;
+        q.second_worst = null;
     }
 
     fn tick(q: *Queue, at: i64) void {
+        if (!q.chart or !q.ready()) return;
         const second = @divTrunc(at, qpc_per_second);
         if (q.second == 0) q.second = second;
         while (q.second < second) {
             q.second += 1;
-            if (q.period != 0) q.seconds_seen += 1;
-            q.worst[@intCast(@mod(q.second, Policy.memory_seconds))] = std.math.minInt(i32);
-            q.steer();
+            q.closeSecond();
         }
     }
 
-    fn vote(q: *Queue, drop: i32) void {
-        if (drop == q.candidate) {
-            q.votes = @min(q.votes + 1, Policy.period_votes_kept);
+    fn setChart(q: *Queue, playing: bool) void {
+        if (playing == q.chart) return;
+        q.chart = playing;
+        if (!q.ready()) return;
+        if (playing) {
+            q.second = 0;
+            q.second_worst = null;
+            q.cap = q.chartQueue(null);
         } else {
-            q.votes -= 1;
-            if (q.votes <= 0) {
-                q.candidate = drop;
-                q.votes = 1;
-            }
-        }
-        if (q.votes >= Policy.period_votes_needed and q.candidate != q.period) {
-            q.period = q.candidate;
-            q.worst = @splat(std.math.minInt(i32));
-            q.seconds_seen = 0;
+            if (q.second_worst != null) q.closeSecond();
             q.cap = q.buffer;
         }
+        q.filled = false;
     }
 
-    /// `drop` frames left the buffer since the last known level; `clean_spare` is what the last pull left if none came short.
-    /// Shortfalls count towards the queue only once the buffer has reached the current queue length, so filling up after a raise is not mistaken for one.
     fn pulled(q: *Queue, drop: i32, clean_spare: i32) void {
-        q.vote(drop);
-        if (q.period == 0) return;
+        if (!q.chart or !q.ready()) return;
         const rest = @mod(drop, q.period);
         const spare = if (rest == 0) clean_spare else rest - q.period;
         if (!q.filled and spare >= 0) return;
-        const slot = &q.worst[@intCast(@mod(q.second, Policy.memory_seconds))];
-        slot.* = @max(slot.*, q.cap - q.period - spare);
-        if (spare < q.margin()) q.steer();
-    }
-
-    fn steer(q: *Queue) void {
-        if (q.period == 0 or q.seconds_seen < Policy.measuring_seconds) return;
-        var worst: i32 = 0;
-        for (q.worst) |w| worst = @max(worst, w);
-        const wanted = q.period + worst + q.margin();
-        const rounded = @divTrunc(wanted + Policy.queue_step_frames - 1, Policy.queue_step_frames) * Policy.queue_step_frames;
-        const cap = std.math.clamp(rounded, q.period + q.margin(), q.buffer);
-        if (cap > q.cap) q.filled = false;
-        q.cap = cap;
+        const shortfall = q.clampShortfall(q.cap - q.period - spare);
+        q.second_worst = @max(q.second_worst orelse 0, shortfall);
+        if (spare >= 0) return;
+        const wanted = q.chartQueue(q.second_worst.?);
+        if (wanted > q.cap) {
+            q.cap = wanted;
+            q.filled = false;
+        }
     }
 
     fn observeRead(q: *Queue, real: i32) void {
@@ -202,12 +242,32 @@ fn fromCri(address: usize) bool {
     return address >= cri_base and address < cri_end;
 }
 
+fn threadStartedByCri() bool {
+    var start_address: usize = 0;
+    if (NtQueryInformationThread(k32.GetCurrentThread(), thread_query_set_win32_start_address, &start_address, @sizeOf(usize), null) < 0) return false;
+    return fromCri(start_address);
+}
+
 fn protect(slot: anytype, value: @TypeOf(slot.*)) bool {
     var old: memory.PAGE_PROTECTION_FLAGS = undefined;
     if (k32.VirtualProtect(@ptrCast(slot), @sizeOf(@TypeOf(slot.*)), memory.PAGE_READWRITE, &old) == 0) return false;
     slot.* = value;
     _ = k32.VirtualProtect(@ptrCast(slot), @sizeOf(@TypeOf(slot.*)), old, &old);
     return true;
+}
+
+fn enginePeriod(client: *const Client, period: *i32) HRESULT {
+    var raw: *anyopaque = undefined;
+    const hr = client.IUnknown.QueryInterface(audio.IID_IAudioClient3, @ptrCast(&raw));
+    if (hr.failed) return hr;
+    const client3: *audio.IAudioClient3 = @ptrCast(@alignCast(raw));
+    defer _ = client3.IUnknown.Release();
+    var format: ?*audio.WAVEFORMATEX = null;
+    var frames: u32 = 0;
+    const read = client3.GetCurrentSharedModeEnginePeriod(&format, &frames);
+    if (format) |f| ole32.CoTaskMemFree(f);
+    if (!read.failed) period.* = @intCast(frames);
+    return read;
 }
 
 fn adopt(client: *const Client) void {
@@ -219,7 +279,9 @@ fn adopt(client: *const Client) void {
         rate = @intCast(mix.?.nSamplesPerSec);
         ole32.CoTaskMemFree(mix);
     }
-    queue.reset(client, @intCast(buffer), rate);
+    var period: i32 = 0;
+    const period_hr = enginePeriod(client, &period);
+    queue.reset(client, @intCast(buffer), rate, period, @bitCast(period_hr));
     var raw: *anyopaque = undefined;
     if (client.GetService(audio.IID_IAudioRenderClient, &raw).failed) return;
     const render: *const Render = @ptrCast(@alignCast(raw));
@@ -238,7 +300,7 @@ fn hookedPadding(client: *const Client, padding: ?*u32) callconv(.winapi) HRESUL
     const hr = original_padding.?(client, padding);
     if (hr.failed or padding == null) return hr;
     if (queue.client != client) adopt(client);
-    if (queue.thread == k32.GetCurrentThreadId()) {
+    if (queue.writer == k32.GetCurrentThreadId()) {
         queue.tick(now());
         queue.observeRead(@intCast(padding.?.*));
     }
@@ -254,18 +316,16 @@ fn hookedRelease(render: *const Render, frames: u32, flags: u32) callconv(.winap
     if (hr.failed) return hr;
     const client = queue.client orelse return hr;
     const thread = k32.GetCurrentThreadId();
-    const at = now();
-    if (queue.thread != thread) {
-        if (queue.thread != 0 and at - queue.thread_write < @divTrunc(qpc_per_second * Policy.writer_quiet_ms, ms_per_second)) {
+    if (thread != queue.writer) {
+        if (thread == queue.opener or thread == queue.foreign or !threadStartedByCri()) {
+            queue.foreign = thread;
             queue.observeOtherWrite(@intCast(frames));
             return hr;
         }
-        queue.thread = thread;
-        queue.thread_write = at;
+        queue.writer = thread;
         queue.known = false;
         return hr;
     }
-    queue.thread_write = at;
     if (!queue.known) return hr;
     var real: u32 = 0;
     if (original_padding.?(client, &real).failed) return hr;
@@ -273,9 +333,11 @@ fn hookedRelease(render: *const Render, frames: u32, flags: u32) callconv(.winap
     return hr;
 }
 
-pub fn start() i32 {
+pub fn start(steps: u32) i32 {
     if (builtin.os.tag != .windows) return ERR_UNSUPPORTED;
+    if (steps == 0) return ERR_STEPS;
     if (started.swap(true, .acq_rel)) return ERR_ALREADY;
+    steps_per_second = @intCast(steps);
     var frequency: foundation.LARGE_INTEGER = .{ .QuadPart = 0 };
     _ = k32.QueryPerformanceFrequency(&frequency);
     qpc_per_second = frequency.QuadPart;
@@ -299,15 +361,29 @@ pub fn start() i32 {
     return ERR_OK;
 }
 
-pub fn state(out: *State) void {
+pub fn chart(playing: bool, out: *State) void {
     k32.AcquireSRWLockExclusive(&lock);
     defer k32.ReleaseSRWLockExclusive(&lock);
     const q = &queue;
+    if (playing) q.setChart(true);
     out.* = .{
-        .phase = if (q.client == null or q.thread == 0) PHASE_WAITING else if (q.cap >= q.buffer) PHASE_LEARNING else PHASE_ACTIVE,
+        .status = if (q.client == null or q.writer == 0) STATUS_NO_WRITER else if (q.period == 0) STATUS_NO_PERIOD else STATUS_READY,
         .period = @intCast(q.period),
+        .period_hr = q.period_hr,
         .queue = @intCast(q.cap),
         .rate = @intCast(q.rate),
-        .settle_seconds = settle_seconds,
+        .chart_seconds = q.chart_seconds,
+        .excess = excessFrames(q),
     };
+    if (!playing) q.setChart(false);
+}
+
+fn excessFrames(q: *const Queue) u32 {
+    return if (q.known and q.after > q.cap) @intCast(q.after - q.cap) else 0;
+}
+
+pub fn excess() u32 {
+    k32.AcquireSRWLockExclusive(&lock);
+    defer k32.ReleaseSRWLockExclusive(&lock);
+    return excessFrames(&queue);
 }

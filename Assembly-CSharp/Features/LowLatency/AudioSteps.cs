@@ -11,7 +11,7 @@ internal static class AudioSteps
 {
     private const int StepsPerSecond = MillisecondsPerSecond / Policy.StepMilliseconds;
 
-    internal static void Start(ApplicationMU3 application)
+    internal static int Start(ApplicationMU3 application)
     {
         var field = typeof(ApplicationMU3).GetField("_prefabCriWareLibraryInitializer", BindingFlags.Instance | BindingFlags.NonPublic);
         var prefab = field == null ? null : field.GetValue(application) as GameObject;
@@ -19,10 +19,11 @@ internal static class AudioSteps
         if (initializer == null || initializer.atomConfig == null)
         {
             Debug.LogWarning(LogPrefix + Name + ": sound server steps unchanged: the game's sound initializer was not found.");
-            return;
+            return 0;
         }
         var previous = initializer.atomConfig.serverFrequency;
         initializer.atomConfig.serverFrequency = StepsPerSecond;
         Debug.Log(LogPrefix + Name + ": sound server " + StepsPerSecond + " steps per second, game default " + previous + ".");
+        return StepsPerSecond;
     }
 }

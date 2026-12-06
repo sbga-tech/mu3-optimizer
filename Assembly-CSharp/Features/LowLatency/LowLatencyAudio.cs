@@ -16,8 +16,6 @@ internal static class LowLatencyAudio
     internal static class Policy
     {
         internal const int StepMilliseconds = 2;
-        internal const float CheckIntervalSeconds = 1f;
-        internal const float ReportAfterSettledSeconds = 5f;
     }
 
     internal static string Frames(uint frames, uint rate)
@@ -36,8 +34,8 @@ internal static class LowLatencyAudio
             Debug.Log(LogPrefix + Name + " not active: the game's sound uses exclusive mode ([Sound] WasapiExclusive=1).");
             return;
         }
-        AudioSteps.Start(application);
+        var stepsPerSecond = AudioSteps.Start(application);
         AudioPeriod.Start(application);
-        AudioQueue.Start(application);
+        AudioQueue.Start(application, stepsPerSecond);
     }
 }
