@@ -95,8 +95,8 @@ DynamicJobWorkers=1
 ReflexAntiLag=1
 FlipModel=1
 WaitableSwapChain=1
-; Shortens the Windows audio engine period while the game runs; off by default.
-MinimumAudioPeriod=0
+; Makes music and hit sounds come out sooner.
+LowLatencyAudio=1
 ```
 
 ## Rendering and UI patches
@@ -275,13 +275,21 @@ With `VSync=1`, the game reads the controls and then waits for the screen to tak
 
 It needs `FlipModel` and `VSync=1`; without either, the setting does nothing.
 
-### `MinimumAudioPeriod`
+### `LowLatencyAudio`
 
-Windows mixes the sound of every program on an output device in fixed steps, usually 10 ms each, and every sound the game plays waits for those steps on its way to the device. With this setting, while the game runs, the mod asks Windows to use the shortest step the sound driver offers on the default output device. The game plays the same sounds; they come out sooner. In testing with a USB audio device whose steps are 10 ms by default and 7 ms at the shortest, hit sounds came out about 4 ms sooner, also with busy programs running alongside, no sound dropped out, and frames took as long as before.
+Every sound the game plays waits in three places before it reaches your speakers or headphones. The game's sound library mixes new sounds in steps, 120 per second. It keeps about 20 ms of sound queued for Windows. And Windows mixes the sound of every program in fixed steps, usually 10 ms each. With this setting, the mod shortens all three while the game runs:
 
-While the game runs, every other program playing on the same device, such as a browser, voice chat or system sounds, also uses the shorter step, and the Windows audio service uses about 1 ms more processor time per second. Windows returns to its usual step about 10 seconds after the game closes. Other output devices are not affected. If the default output device changes while the game runs, the new device keeps its usual step.
+- The sound library mixes 500 steps per second.
+- Windows uses the shortest step the sound driver offers on the default output device.
+- The game's queue is kept only as long as your PC needs. The mod watches how close the queue comes to running empty and keeps 1 ms more than the closest call of the last 30 seconds. After a close call it lengthens the queue at once, and it shortens it again once the PC has been steady for 30 seconds. There is nothing to tune.
 
-The setting does nothing when the step is already at its shortest (for example because another program asked for it), when the driver offers no shorter step, and before Windows 10. The game log shows the step it asked for, or why it did nothing.
+In testing with one USB audio device, whose steps are 10 ms by default and 7 ms at the shortest, hit sounds came out in about 22 ms instead of 42 ms. That held with busy programs running alongside, with no sound dropping out, and frames took about as long as before. Under very heavy load the queue grows, and hit sounds came out in about 24 ms.
+
+The music comes out sooner as well, about 33 ms earlier against the notes on screen. If you tuned the game's timing setting to your ears, you may need to tune it again.
+
+While the game runs, every other program playing on the same device, such as a browser, voice chat or system sounds, also uses the shorter Windows step, and the Windows audio service uses about 1 ms more processor time per second. Windows returns to its usual step about 10 seconds after the game closes. Other output devices are not affected. If the default output device changes while the game runs, the new device keeps its usual step.
+
+If the sound driver offers no shorter step, the other two parts still apply; in testing, hit sounds then came out in about 27 ms. On such a device, a sudden heavy load on the PC can cause a brief dropout before the queue lengthens. The setting does nothing when the game's sound uses exclusive mode (`[Sound] WasapiExclusive=1`). The game log shows what was applied, or why a part did nothing.
 
 ## Building
 
