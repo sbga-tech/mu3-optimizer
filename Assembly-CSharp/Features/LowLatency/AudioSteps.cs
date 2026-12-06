@@ -2,16 +2,14 @@ using System.Reflection;
 using MonoMod;
 using MU3.App;
 using UnityEngine;
+using static MU3.Mod.LowLatency.LowLatencyAudio;
 
 namespace MU3.Mod.LowLatency;
 
 [MonoModIfFlag(nameof(PatchConfig.LowLatency))]
 internal static class AudioSteps
 {
-    private const int StepsPerSecond = 500;
-
-    private const string LogPrefix = LowLatencyAudio.LogPrefix;
-    private const string Name = LowLatencyAudio.Name;
+    private const int StepsPerSecond = MillisecondsPerSecond / Policy.StepMilliseconds;
 
     internal static void Start(ApplicationMU3 application)
     {

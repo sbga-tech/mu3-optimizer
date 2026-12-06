@@ -1,10 +1,10 @@
 using System;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using MonoMod;
 using MU3.App;
 using MU3.Mod.Native;
 using UnityEngine;
+using static MU3.Mod.LowLatency.LowLatencyAudio;
 
 namespace MU3.Mod.LowLatency;
 
@@ -37,9 +37,6 @@ internal static class AudioPeriod
         public uint Current;
         public uint Rate;
     }
-
-    private const string LogPrefix = LowLatencyAudio.LogPrefix;
-    private const string Name = LowLatencyAudio.Name;
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate AudioPeriodStatus StartDelegate(out Periods periods);
@@ -93,11 +90,6 @@ internal static class AudioPeriod
         {
             Debug.LogError(LogPrefix + Name + ": audio engine period activation failed: " + exception);
         }
-    }
-
-    private static string Frames(uint frames, uint rate)
-    {
-        return frames + " frames (" + (frames * 1000.0 / rate).ToString("0.00", CultureInfo.InvariantCulture) + " ms)";
     }
 
     private sealed class Releaser : MonoBehaviour

@@ -23,17 +23,34 @@ pub const PHASE_WAITING: u32 = 0;
 pub const PHASE_LEARNING: u32 = 1;
 pub const PHASE_ACTIVE: u32 = 2;
 
-const quantum: i32 = 16;
-const margin_ms: i32 = 1;
-const window_seconds = 30;
-const learn_seconds = 10;
-const writer_quiet_ms = 100;
+const Policy = struct {
+    const spare_ms = 1;
+    const memory_seconds = 30;
+    const measuring_seconds = 10;
+    const writer_quiet_ms = 100;
+    const queue_step_frames = 16;
+    const period_votes_needed = 16;
+    const period_votes_kept = 32;
+};
+
+const ms_per_second = 1000;
+const settle_seconds = Policy.measuring_seconds + Policy.memory_seconds;
+const fallback_rate = 48000;
+
+const pe = struct {
+    const new_header_field = 0x3C;
+    const signature_size = 4;
+    const file_header_size = 20;
+    const optional_size_of_image_field = 56;
+    const size_of_image_field = signature_size + file_header_size + optional_size_of_image_field;
+};
 
 pub const State = extern struct {
     phase: u32,
     period: u32,
     queue: u32,
     rate: u32,
+    settle_seconds: u32,
 };
 
 const Client = audio.IAudioClient;
@@ -60,7 +77,7 @@ const Queue = struct {
     thread: u32 = 0,
     thread_write: i64 = 0,
     buffer: i32 = 0,
-    rate: i32 = 48000,
+    rate: i32 = fallback_rate,
     known: bool = false,
     after: i32 = 0,
     read: i32 = 0,
@@ -71,14 +88,18 @@ const Queue = struct {
     filled: bool = false,
     second: i64 = 0,
     seconds_seen: u32 = 0,
-    worst: [window_seconds]i32 = @splat(std.math.minInt(i32)),
+    worst: [Policy.memory_seconds]i32 = @splat(std.math.minInt(i32)),
 
     fn reset(q: *Queue, client: *const Client, buffer: i32, rate: i32) void {
         q.* = .{ .client = client, .thread = q.thread, .buffer = buffer, .rate = rate, .cap = buffer };
     }
 
+    fn framesIn(q: *const Queue, ms: i32) i32 {
+        return @divTrunc(q.rate * ms, ms_per_second);
+    }
+
     fn margin(q: *const Queue) i32 {
-        return @divTrunc(q.rate * margin_ms, 1000);
+        return q.framesIn(Policy.spare_ms);
     }
 
     fn tick(q: *Queue, at: i64) void {
@@ -87,14 +108,14 @@ const Queue = struct {
         while (q.second < second) {
             q.second += 1;
             if (q.period != 0) q.seconds_seen += 1;
-            q.worst[@intCast(@mod(q.second, window_seconds))] = std.math.minInt(i32);
+            q.worst[@intCast(@mod(q.second, Policy.memory_seconds))] = std.math.minInt(i32);
             q.steer();
         }
     }
 
     fn vote(q: *Queue, drop: i32) void {
         if (drop == q.candidate) {
-            q.votes = @min(q.votes + 1, 32);
+            q.votes = @min(q.votes + 1, Policy.period_votes_kept);
         } else {
             q.votes -= 1;
             if (q.votes <= 0) {
@@ -102,7 +123,7 @@ const Queue = struct {
                 q.votes = 1;
             }
         }
-        if (q.votes >= 16 and q.candidate != q.period) {
+        if (q.votes >= Policy.period_votes_needed and q.candidate != q.period) {
             q.period = q.candidate;
             q.worst = @splat(std.math.minInt(i32));
             q.seconds_seen = 0;
@@ -118,17 +139,17 @@ const Queue = struct {
         const rest = @mod(drop, q.period);
         const spare = if (rest == 0) clean_spare else rest - q.period;
         if (!q.filled and spare >= 0) return;
-        const slot = &q.worst[@intCast(@mod(q.second, window_seconds))];
+        const slot = &q.worst[@intCast(@mod(q.second, Policy.memory_seconds))];
         slot.* = @max(slot.*, q.cap - q.period - spare);
         if (spare < q.margin()) q.steer();
     }
 
     fn steer(q: *Queue) void {
-        if (q.period == 0 or q.seconds_seen < learn_seconds) return;
+        if (q.period == 0 or q.seconds_seen < Policy.measuring_seconds) return;
         var worst: i32 = 0;
         for (q.worst) |w| worst = @max(worst, w);
         const wanted = q.period + worst + q.margin();
-        const rounded = @divTrunc(wanted + quantum - 1, quantum) * quantum;
+        const rounded = @divTrunc(wanted + Policy.queue_step_frames - 1, Policy.queue_step_frames) * Policy.queue_step_frames;
         const cap = std.math.clamp(rounded, q.period + q.margin(), q.buffer);
         if (cap > q.cap) q.filled = false;
         q.cap = cap;
@@ -174,8 +195,8 @@ fn fromCri(address: usize) bool {
     if (cri_base == 0) {
         const module = k32.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral("cri_ware_unity.dll")) orelse return false;
         const base = @intFromPtr(module);
-        const nt = base + @as(*align(1) const u32, @ptrFromInt(base + 0x3C)).*;
-        cri_end = base + @as(*align(1) const u32, @ptrFromInt(nt + 0x50)).*;
+        const nt = base + @as(*align(1) const u32, @ptrFromInt(base + pe.new_header_field)).*;
+        cri_end = base + @as(*align(1) const u32, @ptrFromInt(nt + pe.size_of_image_field)).*;
         cri_base = base;
     }
     return address >= cri_base and address < cri_end;
@@ -192,7 +213,7 @@ fn protect(slot: anytype, value: @TypeOf(slot.*)) bool {
 fn adopt(client: *const Client) void {
     var buffer: u32 = 0;
     _ = original_buffer_size.?(client, &buffer);
-    var rate: i32 = 48000;
+    var rate: i32 = fallback_rate;
     var mix: ?*audio.WAVEFORMATEX = null;
     if (!client.GetMixFormat(&mix).failed) {
         rate = @intCast(mix.?.nSamplesPerSec);
@@ -235,7 +256,7 @@ fn hookedRelease(render: *const Render, frames: u32, flags: u32) callconv(.winap
     const thread = k32.GetCurrentThreadId();
     const at = now();
     if (queue.thread != thread) {
-        if (queue.thread != 0 and at - queue.thread_write < @divTrunc(qpc_per_second * writer_quiet_ms, 1000)) {
+        if (queue.thread != 0 and at - queue.thread_write < @divTrunc(qpc_per_second * Policy.writer_quiet_ms, ms_per_second)) {
             queue.observeOtherWrite(@intCast(frames));
             return hr;
         }
@@ -287,5 +308,6 @@ pub fn state(out: *State) void {
         .period = @intCast(q.period),
         .queue = @intCast(q.cap),
         .rate = @intCast(q.rate),
+        .settle_seconds = settle_seconds,
     };
 }

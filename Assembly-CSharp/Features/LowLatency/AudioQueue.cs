@@ -5,6 +5,7 @@ using MonoMod;
 using MU3.App;
 using MU3.Mod.Native;
 using UnityEngine;
+using static MU3.Mod.LowLatency.LowLatencyAudio;
 
 namespace MU3.Mod.LowLatency;
 
@@ -25,12 +26,8 @@ internal static class AudioQueue
         public uint Period;
         public uint Queue;
         public uint Rate;
+        public uint SettleSeconds;
     }
-
-    private const string LogPrefix = LowLatencyAudio.LogPrefix;
-    private const string Name = LowLatencyAudio.Name;
-    private const float ReportAfterActiveSeconds = 5f;
-    private const float GiveUpSeconds = 40f;
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int StartDelegate();
@@ -60,11 +57,6 @@ internal static class AudioQueue
         }
     }
 
-    private static string Frames(uint frames, uint rate)
-    {
-        return frames + " frames (" + (frames * 1000.0 / rate).ToString("0.00", CultureInfo.InvariantCulture) + " ms)";
-    }
-
     private sealed class Reporter : MonoBehaviour
     {
         private float _started;
@@ -73,7 +65,7 @@ internal static class AudioQueue
         private void Start()
         {
             _started = Time.realtimeSinceStartup;
-            InvokeRepeating(nameof(Check), 1f, 1f);
+            InvokeRepeating(nameof(Check), Policy.CheckIntervalSeconds, Policy.CheckIntervalSeconds);
         }
 
         private void Check()
@@ -83,7 +75,7 @@ internal static class AudioQueue
             if (state.Phase != Phase.Active)
             {
                 _activeSince = -1f;
-                if (now - _started < GiveUpSeconds)
+                if (now - _started < state.SettleSeconds)
                     return;
                 Debug.Log(LogPrefix + Name + ": queue not shortened: " + (state.Phase == Phase.Waiting
                     ? "the game's sound output was not found."
@@ -95,7 +87,7 @@ internal static class AudioQueue
             }
             if (_activeSince < 0f)
                 _activeSince = now;
-            if (now - _activeSince < ReportAfterActiveSeconds)
+            if (now - _activeSince < Policy.ReportAfterSettledSeconds)
                 return;
             var initializer = FindObjectOfType<CriWareInitializer>();
             var steps = initializer == null ? "an unknown number of" : initializer.atomConfig.serverFrequency.ToString(CultureInfo.InvariantCulture);

@@ -1,3 +1,4 @@
+using System.Globalization;
 using MonoMod;
 using MU3.App;
 using MU3.Util;
@@ -10,6 +11,19 @@ internal static class LowLatencyAudio
 {
     internal const string LogPrefix = "[Steroid][LowLatency] ";
     internal const string Name = nameof(MonoMod.LowLatencyConfig.LowLatencyAudio);
+    internal const int MillisecondsPerSecond = 1000;
+
+    internal static class Policy
+    {
+        internal const int StepMilliseconds = 2;
+        internal const float CheckIntervalSeconds = 1f;
+        internal const float ReportAfterSettledSeconds = 5f;
+    }
+
+    internal static string Frames(uint frames, uint rate)
+    {
+        return frames + " frames (" + (frames * (double)MillisecondsPerSecond / rate).ToString("0.00", CultureInfo.InvariantCulture) + " ms)";
+    }
 
     [OnStateEnter(nameof(ApplicationMU3.EState.WaitAMDaemonReady))]
     [MonoModIfFlag(nameof(PatchConfig.LowLatency))]
