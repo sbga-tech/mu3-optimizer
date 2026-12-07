@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const w32 = @import("win32");
+const burst = @import("audio_burst.zig");
 
 const audio = w32.media.audio;
 const com = w32.system.com;
@@ -48,6 +49,8 @@ pub const State = extern struct {
     rate: u32,
     chart_seconds: u32,
     excess: u32,
+    burst: u32,
+    lead_us: u32,
 };
 
 extern "ntdll" fn NtQueryInformationThread(
@@ -60,11 +63,13 @@ extern "ntdll" fn NtQueryInformationThread(
 
 const Client = audio.IAudioClient;
 const Render = audio.IAudioRenderClient;
+const InitializeFn = @FieldType(Client.VTable, "Initialize");
 const PaddingFn = @FieldType(Client.VTable, "GetCurrentPadding");
 const BufferSizeFn = @FieldType(Client.VTable, "GetBufferSize");
 const ReleaseFn = @FieldType(Render.VTable, "ReleaseBuffer");
 
 var started: std.atomic.Value(bool) = .init(false);
+var original_initialize: ?InitializeFn = null;
 var original_padding: ?PaddingFn = null;
 var original_buffer_size: ?BufferSizeFn = null;
 var original_release: ?ReleaseFn = null;
@@ -127,20 +132,7 @@ const Queue = struct {
     }
 
     fn chartQueue(q: *const Queue, pending: ?i32) i32 {
-        const allowed: u64 = @as(u64, Policy.dropouts_per_hour) * q.chart_seconds / seconds_per_hour;
-        var exceeded: u64 = 0;
-        var covered: i32 = 0;
-        var level: i32 = q.buffer;
-        while (level > 0) : (level -= 1) {
-            exceeded += q.worst_seconds.?[@intCast(level)];
-            if (pending) |p| {
-                if (p == level) exceeded += 1;
-            }
-            if (exceeded > allowed) {
-                covered = level;
-                break;
-            }
-        }
+        const covered: i32 = @intCast(coveredLevel(q.worst_seconds.?, allowedDropouts(q.chart_seconds), if (pending) |p| @intCast(p) else null));
         return @min(q.period + @max(covered, q.stepFrames()), q.buffer);
     }
 
@@ -158,7 +150,11 @@ const Queue = struct {
     fn tick(q: *Queue, at: i64) void {
         if (!q.chart or !q.ready()) return;
         const second = @divTrunc(at, qpc_per_second);
-        if (q.second == 0) q.second = second;
+        if (q.second == 0 or burst.driving()) {
+            q.second = second;
+            q.second_worst = null;
+            return;
+        }
         while (q.second < second) {
             q.second += 1;
             q.closeSecond();
@@ -184,6 +180,10 @@ const Queue = struct {
         if (!q.chart or !q.ready()) return;
         const rest = @mod(drop, q.period);
         const spare = if (rest == 0) clean_spare else rest - q.period;
+        if (burst.driving()) {
+            if (spare < 0) burst.shortPull();
+            return;
+        }
         if (!q.filled and spare >= 0) return;
         const shortfall = q.clampShortfall(q.cap - q.period - spare);
         q.second_worst = @max(q.second_worst orelse 0, shortfall);
@@ -224,6 +224,23 @@ const Queue = struct {
         return @intCast(@min(raised, q.buffer));
     }
 };
+
+pub fn allowedDropouts(chart_seconds: u64) u64 {
+    return @as(u64, Policy.dropouts_per_hour) * chart_seconds / seconds_per_hour;
+}
+
+pub fn coveredLevel(seconds: []const u32, allowed: u64, pending: ?usize) usize {
+    var exceeded: u64 = 0;
+    var level = seconds.len - 1;
+    while (level > 0) : (level -= 1) {
+        exceeded += seconds[level];
+        if (pending) |p| {
+            if (p == level) exceeded += 1;
+        }
+        if (exceeded > allowed) return level;
+    }
+    return 0;
+}
 
 fn now() i64 {
     var v: foundation.LARGE_INTEGER = .{ .QuadPart = 0 };
@@ -293,6 +310,25 @@ fn adopt(client: *const Client) void {
     }
 }
 
+fn hookedInitialize(
+    client: *const Client,
+    mode: audio.AUDCLNT_SHAREMODE,
+    flags: u32,
+    duration: i64,
+    periodicity: i64,
+    format: ?*const audio.WAVEFORMATEX,
+    session: ?*const w32.zig.Guid,
+) callconv(.winapi) HRESULT {
+    if (mode != .SHARED or !fromCri(@returnAddress())) return original_initialize.?(client, mode, flags, duration, periodicity, format, session);
+    const hr = original_initialize.?(client, mode, burst.initializeFlags(flags), duration, periodicity, format, session);
+    if (hr.failed) {
+        burst.streamNotEventDriven();
+        return original_initialize.?(client, mode, flags, duration, periodicity, format, session);
+    }
+    burst.streamOpened(client);
+    return hr;
+}
+
 fn hookedPadding(client: *const Client, padding: ?*u32) callconv(.winapi) HRESULT {
     if (!fromCri(@returnAddress())) return original_padding.?(client, padding);
     k32.AcquireSRWLockExclusive(&lock);
@@ -303,8 +339,9 @@ fn hookedPadding(client: *const Client, padding: ?*u32) callconv(.winapi) HRESUL
     if (queue.writer == k32.GetCurrentThreadId()) {
         queue.tick(now());
         queue.observeRead(@intCast(padding.?.*));
+        burst.observeLevel(@intCast(padding.?.*));
     }
-    padding.?.* = queue.report(padding.?.*);
+    padding.?.* = burst.report(padding.?.*, queue.buffer) orelse queue.report(padding.?.*);
     return hr;
 }
 
@@ -330,6 +367,7 @@ fn hookedRelease(render: *const Render, frames: u32, flags: u32) callconv(.winap
     var real: u32 = 0;
     if (original_padding.?(client, &real).failed) return hr;
     queue.observeWrite(@intCast(frames), @intCast(real));
+    burst.observeLevel(@intCast(real));
     return hr;
 }
 
@@ -355,17 +393,31 @@ pub fn start(steps: u32) i32 {
     const client: *const Client = @ptrCast(@alignCast(raw));
     defer _ = client.IUnknown.Release();
     const table: *Client.VTable = @constCast(client.vtable);
+    original_initialize = table.Initialize;
     original_padding = table.GetCurrentPadding;
     original_buffer_size = table.GetBufferSize;
     if (!protect(&table.GetCurrentPadding, &hookedPadding)) return ERR_PROTECT;
+    if (burst.prepare(qpc_per_second) and !protect(&table.Initialize, &hookedInitialize)) return ERR_PROTECT;
     return ERR_OK;
 }
 
 pub fn chart(playing: bool, out: *State) void {
+    var reason = burst.Reason.driving;
+    if (playing) {
+        k32.AcquireSRWLockExclusive(&lock);
+        queue.setChart(true);
+        const ready = queue.ready();
+        const period = queue.period;
+        const rate = queue.rate;
+        k32.ReleaseSRWLockExclusive(&lock);
+        reason = if (ready) burst.engage(period, rate, steps_per_second) else .queue_not_ready;
+    } else {
+        reason = burst.currentReason();
+        burst.disengage();
+    }
     k32.AcquireSRWLockExclusive(&lock);
     defer k32.ReleaseSRWLockExclusive(&lock);
     const q = &queue;
-    if (playing) q.setChart(true);
     out.* = .{
         .status = if (q.client == null or q.writer == 0) STATUS_NO_WRITER else if (q.period == 0) STATUS_NO_PERIOD else STATUS_READY,
         .period = @intCast(q.period),
@@ -374,12 +426,15 @@ pub fn chart(playing: bool, out: *State) void {
         .rate = @intCast(q.rate),
         .chart_seconds = q.chart_seconds,
         .excess = excessFrames(q),
+        .burst = @intFromEnum(reason),
+        .lead_us = burst.leadUs(),
     };
     if (!playing) q.setChart(false);
 }
 
 fn excessFrames(q: *const Queue) u32 {
-    return if (q.known and q.after > q.cap) @intCast(q.after - q.cap) else 0;
+    const cap = if (burst.driving()) burst.targetFrames() else q.cap;
+    return if (q.known and q.after > cap) @intCast(q.after - cap) else 0;
 }
 
 pub fn excess() u32 {

@@ -12,10 +12,12 @@ internal static class LowLatencyAudio
     internal const string LogPrefix = "[Steroid][LowLatency] ";
     internal const string Name = nameof(MonoMod.LowLatencyConfig.LowLatencyAudio);
     internal const int MillisecondsPerSecond = 1000;
+    internal const uint MicrosecondsPerMillisecond = 1000;
 
     internal static class Policy
     {
         internal const int StepMilliseconds = 2;
+        internal const uint LeadReportMicroseconds = 100;
     }
 
     internal static string Frames(uint frames, uint rate)

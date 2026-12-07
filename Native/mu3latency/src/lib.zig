@@ -2,6 +2,7 @@ const low_latency = @import("low_latency.zig");
 const flip_model = @import("flip_model.zig");
 const audio_period = @import("audio_period.zig");
 const audio_queue = @import("audio_queue.zig");
+const audio_burst = @import("audio_burst.zig");
 
 comptime {
     if (@sizeOf(*anyopaque) != 8) @compileError("mu3latency requires 64-bit pointers");
@@ -61,4 +62,16 @@ export fn mu3_audio_queue_chart(playing: u32, state: *audio_queue.State) void {
 
 export fn mu3_audio_queue_excess() u32 {
     return audio_queue.excess();
+}
+
+export fn mu3_audio_queue_mixing(state: *audio_burst.Mixing) void {
+    audio_burst.mixing(state);
+}
+
+export fn mu3_audio_queue_bursts(out: *audio_burst.Summary) void {
+    audio_burst.summary(out);
+}
+
+export fn mu3_audio_queue_handovers(out: *audio_burst.Handover) void {
+    audio_burst.handovers(out);
 }
