@@ -1,43 +1,9 @@
-const low_latency = @import("low_latency.zig");
-const flip_model = @import("flip_model.zig");
 const audio_period = @import("audio_period.zig");
 const audio_queue = @import("audio_queue.zig");
 const audio_burst = @import("audio_burst.zig");
 
 comptime {
-    if (@sizeOf(*anyopaque) != 8) @compileError("mu3latency requires 64-bit pointers");
-}
-
-export fn mu3_low_latency_init(texture: ?*anyopaque, backend: *u32) i32 {
-    return low_latency.init(texture, backend);
-}
-
-export fn mu3_low_latency_frame() i32 {
-    return low_latency.frame();
-}
-
-export fn mu3_low_latency_detail() i32 {
-    return low_latency.detail();
-}
-
-export fn mu3_low_latency_verify(sleep_interval_us: *u32) i32 {
-    return low_latency.verify(sleep_interval_us);
-}
-
-export fn mu3_flip_model_init(waitable: bool) i32 {
-    return flip_model.init(waitable);
-}
-
-export fn mu3_flip_model_state() i32 {
-    return flip_model.state();
-}
-
-export fn mu3_flip_model_wait_state() i32 {
-    return flip_model.waitState();
-}
-
-export fn mu3_flip_model_wait() i32 {
-    return flip_model.waitForFrame();
+    if (@sizeOf(*anyopaque) != 8) @compileError("mu3audio requires 64-bit pointers");
 }
 
 export fn mu3_audio_period_start(periods: *audio_period.Periods) i32 {

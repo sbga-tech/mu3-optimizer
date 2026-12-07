@@ -4,13 +4,13 @@ using MU3.App;
 using MU3.Util;
 using UnityEngine;
 
-namespace MU3.Mod.LowLatency;
+namespace MU3.Mod.LowLatencyAudio;
 
-[MonoModIfFlag(nameof(PatchConfig.LowLatency))]
-internal static class LowLatencyAudio
+[MonoModIfFlag(nameof(PatchConfig.LowLatencyAudio))]
+internal static class ShortQueue
 {
-    internal const string LogPrefix = "[Steroid][LowLatency] ";
-    internal const string Name = nameof(MonoMod.LowLatencyConfig.LowLatencyAudio);
+    internal const string LogPrefix = "[Steroid][LowLatencyAudio] ";
+    internal const string Name = nameof(MonoMod.LowLatencyAudioConfig.ShortQueue);
     internal const int MillisecondsPerSecond = 1000;
     internal const uint MicrosecondsPerMillisecond = 1000;
 
@@ -26,10 +26,10 @@ internal static class LowLatencyAudio
     }
 
     [OnStateEnter(nameof(ApplicationMU3.EState.WaitAMDaemonReady))]
-    [MonoModIfFlag(nameof(PatchConfig.LowLatency))]
+    [MonoModIfFlag(nameof(PatchConfig.LowLatencyAudio))]
     internal static void Start(ApplicationMU3 application)
     {
-        if (!MonoMod.LowLatencyConfig.LowLatencyAudio)
+        if (!MonoMod.LowLatencyAudioConfig.ShortQueue)
             return;
         if (Singleton<MU3.Sys.System>.instance.config.isWasapiExclusive)
         {

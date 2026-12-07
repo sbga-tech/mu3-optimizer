@@ -6,11 +6,11 @@ using MU3.App;
 using MU3.Mod.Native;
 using MU3.Sequence;
 using UnityEngine;
-using static MU3.Mod.LowLatency.LowLatencyAudio;
+using static MU3.Mod.LowLatencyAudio.ShortQueue;
 
-namespace MU3.Mod.LowLatency;
+namespace MU3.Mod.LowLatencyAudio;
 
-[MonoModIfFlag(nameof(PatchConfig.LowLatency))]
+[MonoModIfFlag(nameof(PatchConfig.LowLatencyAudio))]
 internal static class AudioQueue
 {
     private enum Status : uint
@@ -117,7 +117,7 @@ internal static class AudioQueue
         }
         try
         {
-            var module = ModulesRegistry.LoadLibrary("mu3latency.dll");
+            var module = ModulesRegistry.LoadLibrary("mu3audio.dll");
             var status = module.GetFunction<StartDelegate>("mu3_audio_queue_start")((uint)stepsPerSecond);
             if (status != 0)
             {
@@ -248,14 +248,14 @@ internal static class AudioQueue
     }
 
     [OnStateLeave(nameof(PlayMusic.EState.Play))]
-    [MonoModIfFlag(nameof(PatchConfig.LowLatency))]
+    [MonoModIfFlag(nameof(PatchConfig.LowLatencyAudio))]
     internal static void LeavePlay(PlayMusic playMusic)
     {
         ChartEnd();
     }
 
     [OnStateEnter(nameof(PlayMusic.EState.End))]
-    [MonoModIfFlag(nameof(PatchConfig.LowLatency))]
+    [MonoModIfFlag(nameof(PatchConfig.LowLatencyAudio))]
     internal static void EnterEnd(PlayMusic playMusic)
     {
         ChartEnd();

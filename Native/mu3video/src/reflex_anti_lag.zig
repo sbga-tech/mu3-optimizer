@@ -2,25 +2,25 @@ const std = @import("std");
 const builtin = @import("builtin");
 const w32 = @import("win32");
 
-const LOW_LATENCY: i32 = 0x00050000;
+const REFLEX_ANTI_LAG: i32 = 0x00050000;
 
 const d3d11 = w32.graphics.direct3d11;
 const dxgi = w32.graphics.dxgi;
 const k32 = w32.kernel32;
 
 pub const ERR_OK: i32 = 0;
-pub const ERR_UNSUPPORTED: i32 = LOW_LATENCY | 1;
-pub const ERR_ALREADY: i32 = LOW_LATENCY | 2;
-pub const ERR_DEVICE: i32 = LOW_LATENCY | 3;
-pub const ERR_VENDOR: i32 = LOW_LATENCY | 4;
-pub const ERR_REFLEX_LOAD: i32 = LOW_LATENCY | 5;
-pub const ERR_ANTI_LAG: i32 = LOW_LATENCY | 6;
-pub const ERR_INACTIVE: i32 = LOW_LATENCY | 7;
-pub const ERR_FRAME: i32 = LOW_LATENCY | 8;
-pub const ERR_REFLEX_INIT: i32 = LOW_LATENCY | 9;
-pub const ERR_REFLEX_MODE: i32 = LOW_LATENCY | 10;
-pub const ERR_REFLEX_STATUS: i32 = LOW_LATENCY | 11;
-pub const ERR_REFLEX_OFF: i32 = LOW_LATENCY | 12;
+pub const ERR_UNSUPPORTED: i32 = REFLEX_ANTI_LAG | 1;
+pub const ERR_ALREADY: i32 = REFLEX_ANTI_LAG | 2;
+pub const ERR_DEVICE: i32 = REFLEX_ANTI_LAG | 3;
+pub const ERR_VENDOR: i32 = REFLEX_ANTI_LAG | 4;
+pub const ERR_REFLEX_LOAD: i32 = REFLEX_ANTI_LAG | 5;
+pub const ERR_ANTI_LAG: i32 = REFLEX_ANTI_LAG | 6;
+pub const ERR_INACTIVE: i32 = REFLEX_ANTI_LAG | 7;
+pub const ERR_FRAME: i32 = REFLEX_ANTI_LAG | 8;
+pub const ERR_REFLEX_INIT: i32 = REFLEX_ANTI_LAG | 9;
+pub const ERR_REFLEX_MODE: i32 = REFLEX_ANTI_LAG | 10;
+pub const ERR_REFLEX_STATUS: i32 = REFLEX_ANTI_LAG | 11;
+pub const ERR_REFLEX_OFF: i32 = REFLEX_ANTI_LAG | 12;
 
 pub const Backend = enum(u32) { none = 0, reflex = 1, anti_lag_2 = 2 };
 

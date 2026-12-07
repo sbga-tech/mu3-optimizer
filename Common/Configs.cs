@@ -51,8 +51,11 @@ namespace MonoMod
         [IniField("Optimization", "UnityPlayerHooks", 1)]
         public static bool UnityPlayerHooks;
 
-        [IniField("Optimization", "LowLatency", 1)]
-        public static bool LowLatency;
+        [IniField("Optimization", nameof(LowLatencyVideo), 1)]
+        public static bool LowLatencyVideo;
+
+        [IniField("Optimization", nameof(LowLatencyAudio), 1)]
+        public static bool LowLatencyAudio;
     }
 
     [IniConfig]
@@ -120,18 +123,22 @@ namespace MonoMod
     }
 
     [IniConfig]
-    public static class LowLatencyConfig
+    public static class LowLatencyVideoConfig
     {
-        [IniField("Optimization.LowLatency", "ReflexAntiLag", 1)]
+        [IniField("Optimization.LowLatencyVideo", nameof(ReflexAntiLag), 1)]
         public static bool ReflexAntiLag;
 
-        [IniField("Optimization.LowLatency", "FlipModel", 1)]
+        [IniField("Optimization.LowLatencyVideo", nameof(FlipModel), 1)]
         public static bool FlipModel;
 
-        [IniField("Optimization.LowLatency", nameof(WaitableSwapChain), 1)]
+        [IniField("Optimization.LowLatencyVideo", nameof(WaitableSwapChain), 1)]
         public static bool WaitableSwapChain;
+    }
 
-        [IniField("Optimization.LowLatency", nameof(LowLatencyAudio), 1)]
-        public static bool LowLatencyAudio;
+    [IniConfig]
+    public static class LowLatencyAudioConfig
+    {
+        [IniField("Optimization.LowLatencyAudio", nameof(ShortQueue), 1)]
+        public static bool ShortQueue;
     }
 }

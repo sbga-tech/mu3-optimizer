@@ -5,9 +5,9 @@ using MU3.App;
 using MU3.Mod.Native;
 using UnityEngine;
 
-namespace MU3.Mod.LowLatency;
+namespace MU3.Mod.LowLatencyVideo;
 
-[MonoModIfFlag(nameof(PatchConfig.LowLatency))]
+[MonoModIfFlag(nameof(PatchConfig.LowLatencyVideo))]
 internal static class FlipModel
 {
     private enum FlipModelStatus
@@ -27,8 +27,8 @@ internal static class FlipModel
         WaitableSwapChainUnavailable = 0x0006000C
     }
 
-    private const string LogPrefix = "[Steroid][LowLatency] ";
-    private const string WaitName = nameof(MonoMod.LowLatencyConfig.WaitableSwapChain);
+    private const string LogPrefix = "[Steroid][LowLatencyVideo] ";
+    private const string WaitName = nameof(MonoMod.LowLatencyVideoConfig.WaitableSwapChain);
     private const int ReportAfterFrames = 600;
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -42,15 +42,15 @@ internal static class FlipModel
     private static StatusDelegate _wait;
 
     [OnStateEnter(nameof(ApplicationMU3.EState.WaitAMDaemonReady))]
-    [MonoModIfFlag(nameof(PatchConfig.LowLatency))]
+    [MonoModIfFlag(nameof(PatchConfig.LowLatencyVideo))]
     internal static void Start(ApplicationMU3 application)
     {
-        if (!MonoMod.LowLatencyConfig.FlipModel)
+        if (!MonoMod.LowLatencyVideoConfig.FlipModel)
             return;
         try
         {
-            var module = ModulesRegistry.LoadLibrary("mu3latency.dll");
-            var waitable = MonoMod.LowLatencyConfig.WaitableSwapChain && QualitySettings.vSyncCount > 0;
+            var module = ModulesRegistry.LoadLibrary("mu3video.dll");
+            var waitable = MonoMod.LowLatencyVideoConfig.WaitableSwapChain && QualitySettings.vSyncCount > 0;
             var status = module.GetFunction<InitDelegate>("mu3_flip_model_init")(waitable);
             if (status != FlipModelStatus.Success)
             {
@@ -104,7 +104,7 @@ internal static class FlipModel
                     Debug.LogWarning(LogPrefix + WaitName + " not active: " + Describe(waitStatus) + ".");
                 }
             }
-            else if (status == FlipModelStatus.Success && MonoMod.LowLatencyConfig.WaitableSwapChain)
+            else if (status == FlipModelStatus.Success && MonoMod.LowLatencyVideoConfig.WaitableSwapChain)
             {
                 Debug.Log(LogPrefix + WaitName + " off: VSync is off.");
             }

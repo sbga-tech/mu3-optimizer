@@ -3,9 +3,9 @@ using MU3.Data;
 using MU3.Game;
 using UnityEngine;
 
-namespace MU3.Mod.LowLatency;
+namespace MU3.Mod.LowLatencyAudio;
 
-[MonoModIfFlag(nameof(PatchConfig.LowLatency))]
+[MonoModIfFlag(nameof(PatchConfig.LowLatencyAudio))]
 [MonoModPatch("global::MU3.Game.GameBGM")]
 public class GameBGMPatch : GameBGM
 {

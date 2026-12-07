@@ -4,11 +4,11 @@ using MonoMod;
 using MU3.App;
 using MU3.Mod.Native;
 using UnityEngine;
-using static MU3.Mod.LowLatency.LowLatencyAudio;
+using static MU3.Mod.LowLatencyAudio.ShortQueue;
 
-namespace MU3.Mod.LowLatency;
+namespace MU3.Mod.LowLatencyAudio;
 
-[MonoModIfFlag(nameof(PatchConfig.LowLatency))]
+[MonoModIfFlag(nameof(PatchConfig.LowLatencyAudio))]
 internal static class AudioPeriod
 {
     private enum AudioPeriodStatus
@@ -53,7 +53,7 @@ internal static class AudioPeriod
     {
         try
         {
-            var module = ModulesRegistry.LoadLibrary("mu3latency.dll");
+            var module = ModulesRegistry.LoadLibrary("mu3audio.dll");
             var status = module.GetFunction<StartDelegate>("mu3_audio_period_start")(out var periods);
             switch (status)
             {

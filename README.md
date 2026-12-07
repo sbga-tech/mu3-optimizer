@@ -29,6 +29,8 @@ When at least one patch is enabled, the game log shows `[Steroid] loaded.` short
 
 Each switch under `[Optimization]` turns one patch on (`1`) or off (`0`). Every switch is on by default. Some patches have extra settings in their own `[Optimization.<PatchName>]` section. The example below matches the defaults.
 
+Earlier versions had one `LowLatency` switch with an `[Optimization.LowLatency]` section. It is now split into `LowLatencyVideo` and `LowLatencyAudio`, each with its own section, and the old audio switch is now `ShortQueue`. The old names are no longer read, so a `mu3.ini` that still has them runs with the defaults.
+
 ```ini
 [Optimization]
 ImageBloom=1
@@ -47,7 +49,8 @@ CollabHeartbeatCaching=1
 CollabMemberListCompaction=1
 InlinedAMDaemonCalls=1
 UnityPlayerHooks=1
-LowLatency=1
+LowLatencyVideo=1
+LowLatencyAudio=1
 
 [Optimization.ImageBloom]
 ; Most glow redraws per second; must be above 0.
@@ -91,12 +94,14 @@ GpuSkinning=0
 MainThreadJobSpin=1
 DynamicJobWorkers=1
 
-[Optimization.LowLatency]
+[Optimization.LowLatencyVideo]
 ReflexAntiLag=1
 FlipModel=1
 WaitableSwapChain=1
+
+[Optimization.LowLatencyAudio]
 ; Makes music and hit sounds come out sooner.
-LowLatencyAudio=1
+ShortQueue=1
 ```
 
 ## Rendering and UI patches
@@ -251,9 +256,9 @@ It decides once, when the game starts, from the processor it finds and the numbe
 
 In testing without a frame cap on an 8-core, 16-thread processor, frames took about 16 % less time, and the game used less processor time. Frames were also faster with busy programs running alongside, both constant and in bursts. Loading and closing took as long as before. With a 60 FPS cap, the game used about 10 % less processor time. With `VSync=1` on a 240 Hz screen, frames reached the screen about 0.25 ms later.
 
-## Low latency
+## Low latency video
 
-`LowLatency` shortens the time between the game's update and the frame reaching the screen, and between a sound starting and it reaching the output device. Its parts come from a native library embedded in the mod. Set `LowLatency=0` to turn them all off, or turn each one off separately under `[Optimization.LowLatency]`.
+`LowLatencyVideo` shortens the time between the game's update and the frame reaching the screen. Its parts come from a native library embedded in the mod. Set `LowLatencyVideo=0` to turn them all off, or turn each one off separately under `[Optimization.LowLatencyVideo]`.
 
 ### `ReflexAntiLag`
 
@@ -275,7 +280,11 @@ With `VSync=1`, the game reads the controls and then waits for the screen to tak
 
 It needs `FlipModel` and `VSync=1`; without either, the setting does nothing.
 
-### `LowLatencyAudio`
+## Low latency audio
+
+`LowLatencyAudio` shortens the time between a sound starting and it reaching the output device. Its parts come from a second native library embedded in the mod. Set `LowLatencyAudio=0` to turn them all off, or turn each one off separately under `[Optimization.LowLatencyAudio]`.
+
+### `ShortQueue`
 
 Every sound the game plays waits in three places before it reaches your speakers or headphones. The game's sound library mixes new sounds in steps, 120 per second. It keeps about 20 ms of sound queued for Windows. And Windows mixes the sound of every program in fixed steps, usually 10 ms each. With this setting, the mod shortens all three while the game runs:
 

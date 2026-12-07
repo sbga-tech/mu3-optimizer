@@ -1,6 +1,6 @@
 .{
-    .name = .mu3latency,
-    .fingerprint = 0xdcb19934273d42b9,
+    .name = .mu3audio,
+    .fingerprint = 0xcc2d21042b07e740,
     .version = "0.0.0",
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
