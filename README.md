@@ -102,6 +102,8 @@ WaitableSwapChain=1
 [Optimization.LowLatencyAudio]
 ; Makes music and hit sounds come out sooner.
 ShortQueue=1
+; Starts tap sounds that open with silence at their first sound.
+CompactSE=1
 ```
 
 ## Rendering and UI patches
@@ -282,7 +284,7 @@ It needs `FlipModel` and `VSync=1`; without either, the setting does nothing.
 
 ## Low latency audio
 
-`LowLatencyAudio` shortens the time between a sound starting and it reaching the output device. Its parts come from a second native library embedded in the mod. Set `LowLatencyAudio=0` to turn them all off, or turn each one off separately under `[Optimization.LowLatencyAudio]`.
+`LowLatencyAudio` shortens the time between a sound starting and it reaching the output device. `ShortQueue` comes from a second native library embedded in the mod. Set `LowLatencyAudio=0` to turn all its parts off, or turn each one off separately under `[Optimization.LowLatencyAudio]`.
 
 ### `ShortQueue`
 
@@ -299,6 +301,10 @@ The music comes out sooner as well, about 42 ms earlier against the notes on scr
 While the game runs, every other program playing on the same device, such as a browser, voice chat or system sounds, also uses the shorter Windows step, and the Windows audio service uses about 1 ms more processor time per second. Windows returns to its usual step about 10 seconds after the game closes. Other output devices are not affected. If the default output device changes while the game runs, the new device keeps its usual step.
 
 If the sound driver offers no shorter step, the other two parts still apply, and hit sounds come out a few milliseconds later than with the shorter step. On such a device, a sudden heavy load on the PC can cause a brief dropout before the queue lengthens. The setting does nothing when the game's sound uses exclusive mode (`[Sound] WasapiExclusive=1`). The game log shows what was applied, or why a part did nothing. During a song it also says how far ahead sound is mixed, and when and why the mod steps back to the queue. After each song it says how close the mixing came to Windows' steps.
+
+### `CompactSE`
+
+Six of the eight tap sound sets (Chuni, WoodBlock, Clap, Rain, Bell and Kick) begin every tap sound with about 16 ms of silence. With this setting, a tap in one of those sets starts just before its first sound, so it is heard about 15 ms sooner, with its attack unchanged. Critical taps keep the sound the game gives them: the critical click first, then the set's sound 16 ms later. The default set and Maimai have no such silence and are unchanged, and so are side taps, flicks and every other sound. This setting works on its own, with or without `ShortQueue`.
 
 ## Building
 

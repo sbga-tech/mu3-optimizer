@@ -140,5 +140,8 @@ namespace MonoMod
     {
         [IniField("Optimization.LowLatencyAudio", nameof(ShortQueue), 1)]
         public static bool ShortQueue;
+
+        [IniField("Optimization.LowLatencyAudio", nameof(CompactSE), 1)]
+        public static bool CompactSE;
     }
 }
