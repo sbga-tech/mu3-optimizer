@@ -104,6 +104,8 @@ WaitableSwapChain=1
 ShortQueue=1
 ; Starts tap sounds that open with silence at their first sound.
 CompactSE=1
+; With the game's exclusive mode ([Sound] WasapiExclusive=1), keeps other programs audible and the game recordable. See docs/enhanced-exclusive-audio-guide.md.
+EnhancedExclusive=0
 ```
 
 ## Rendering and UI patches
@@ -301,6 +303,10 @@ With the game's exclusive mode (`[Sound] WasapiExclusive=1`), sound comes out so
 ### `CompactSE`
 
 Six of the eight tap sound sets (Chuni, WoodBlock, Clap, Rain, Bell and Kick) begin every tap sound with about 16 ms of silence. With this setting, a tap in one of those sets starts just before its first sound, so it is heard about 15 ms sooner, with its attack unchanged. Critical taps keep the sound the game gives them: the critical click first, then the set's sound 16 ms later. The default set and Maimai have no such silence and are unchanged, and so are side taps, flicks and every other sound. This setting works on its own, with or without `ShortQueue`.
+
+### `EnhancedExclusive`
+
+The game has its own exclusive mode (`[Sound] WasapiExclusive=1` in `mu3.ini`), which makes hit sounds and music come out sooner. On its own, some devices refuse it, other programs go silent while the game runs, and the game cannot be recorded. With `EnhancedExclusive=1`, the game plays in exclusive mode on more devices, you still hear other programs, and you can record the game. It needs VB-CABLE, a free virtual audio device, and Windows 11. While the game runs, Windows shows VB-CABLE as your output device. Read the [EnhancedExclusive guide](docs/enhanced-exclusive-audio-guide.md) before turning it on.
 
 ## Building
 

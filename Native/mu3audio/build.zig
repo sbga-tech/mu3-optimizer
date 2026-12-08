@@ -16,6 +16,7 @@ pub fn build(b: *std.Build) void {
     module.linkSystemLibrary("kernel32", .{});
     module.linkSystemLibrary("ole32", .{});
     module.linkSystemLibrary("ntdll", .{});
+    module.linkSystemLibrary("cfgmgr32", .{});
 
     const library = b.addLibrary(.{
         .name = "mu3audio",

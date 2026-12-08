@@ -1,6 +1,7 @@
 const audio_period = @import("audio_period.zig");
 const audio_queue = @import("audio_queue.zig");
 const audio_burst = @import("audio_burst.zig");
+const enhanced = @import("enhanced_exclusive.zig");
 
 comptime {
     if (@sizeOf(*anyopaque) != 8) @compileError("mu3audio requires 64-bit pointers");
@@ -40,4 +41,20 @@ export fn mu3_audio_queue_bursts(out: *audio_burst.Summary) void {
 
 export fn mu3_audio_queue_handovers(out: *audio_burst.Handover) void {
     audio_burst.handovers(out);
+}
+
+export fn mu3_audio_enhanced_start() i32 {
+    return enhanced.start();
+}
+
+export fn mu3_audio_enhanced_state(out: *enhanced.State) void {
+    enhanced.state(out);
+}
+
+export fn mu3_audio_enhanced_text(which: enhanced.Text, out: [*]u16, capacity: u32) u32 {
+    return enhanced.describe(which, out, capacity);
+}
+
+export fn mu3_audio_enhanced_exit() void {
+    enhanced.exit();
 }

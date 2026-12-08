@@ -1,0 +1,150 @@
+const std = @import("std");
+const w32 = @import("win32");
+
+const audio = w32.media.audio;
+const ks = w32.media.kernel_streaming;
+const mm = w32.media.multimedia;
+
+pub const Kind = enum(u32) {
+    int16 = 0,
+    int24in32 = 1,
+    float32 = 2,
+    int32 = 3,
+    int24packed = 4,
+};
+
+pub const Format = extern struct {
+    kind: Kind,
+    channels: u32,
+    rate: u32,
+};
+
+const extensible_extra_bytes = 22;
+const front_pair_mask = 0x3;
+const five_one_mask = 0x3F;
+const five_one_channels = 6;
+const int16_scale: f32 = 32768;
+const int24_scale: f32 = 8388608;
+const int32_scale: f64 = 2147483648;
+const int24_shift = 8;
+const full_scale: f32 = 1;
+
+pub fn containerBits(kind: Kind) u16 {
+    return switch (kind) {
+        .int16 => 16,
+        .int24packed => 24,
+        .int24in32, .float32, .int32 => 32,
+    };
+}
+
+fn validBits(kind: Kind) u16 {
+    return switch (kind) {
+        .int16 => 16,
+        .int24in32, .int24packed => 24,
+        .float32, .int32 => 32,
+    };
+}
+
+pub fn blockBytes(f: Format) u32 {
+    return f.channels * containerBits(f.kind) / 8;
+}
+
+pub fn defaultMask(channels: u32) u32 {
+    return if (channels == five_one_channels) five_one_mask else front_pair_mask;
+}
+
+pub fn waveWithMask(f: Format, mask: u32) audio.WAVEFORMATEXTENSIBLE {
+    const block: u16 = @intCast(blockBytes(f));
+    return .{
+        .Format = .{
+            .wFormatTag = @intCast(ks.WAVE_FORMAT_EXTENSIBLE),
+            .nChannels = @intCast(f.channels),
+            .nSamplesPerSec = f.rate,
+            .nAvgBytesPerSec = f.rate * block,
+            .nBlockAlign = block,
+            .wBitsPerSample = containerBits(f.kind),
+            .cbSize = extensible_extra_bytes,
+        },
+        .Samples = .{ .wValidBitsPerSample = validBits(f.kind) },
+        .dwChannelMask = mask,
+        .SubFormat = if (f.kind == .float32) mm.CLSID_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT.* else ks.CLSID_KSDATAFORMAT_SUBTYPE_PCM.*,
+    };
+}
+
+pub fn ofMix(mix: *const audio.WAVEFORMATEX) ?Format {
+    const tag: u32 = mix.wFormatTag;
+    const extensible = tag == ks.WAVE_FORMAT_EXTENSIBLE;
+    const sub = &@as(*const audio.WAVEFORMATEXTENSIBLE, @ptrCast(mix)).SubFormat;
+    const is_float = tag == mm.WAVE_FORMAT_IEEE_FLOAT or
+        (extensible and std.mem.eql(u8, std.mem.asBytes(sub), std.mem.asBytes(mm.CLSID_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)));
+    const is_pcm = tag == audio.WAVE_FORMAT_PCM or
+        (extensible and std.mem.eql(u8, std.mem.asBytes(sub), std.mem.asBytes(ks.CLSID_KSDATAFORMAT_SUBTYPE_PCM)));
+    const container = mix.wBitsPerSample;
+    const valid: u16 = if (extensible) @as(*const audio.WAVEFORMATEXTENSIBLE, @ptrCast(mix)).Samples.wValidBitsPerSample else container;
+    const kind: Kind = if (is_float and container == 32)
+        .float32
+    else if (is_pcm and container == 16)
+        .int16
+    else if (is_pcm and container == 24)
+        .int24packed
+    else if (is_pcm and container == 32 and valid == 24)
+        .int24in32
+    else if (is_pcm and container == 32 and valid == 32)
+        .int32
+    else
+        return null;
+    return .{ .kind = kind, .channels = mix.nChannels, .rate = mix.nSamplesPerSec };
+}
+
+pub fn read(kind: Kind, data: [*]const u8, index: usize) f32 {
+    return switch (kind) {
+        .int16 => @as(f32, @floatFromInt(@as([*]align(1) const i16, @ptrCast(data))[index])) / int16_scale,
+        .int24in32 => @as(f32, @floatFromInt(@as([*]align(1) const i32, @ptrCast(data))[index] >> int24_shift)) / int24_scale,
+        .int32 => @floatCast(@as(f64, @floatFromInt(@as([*]align(1) const i32, @ptrCast(data))[index])) / int32_scale),
+        .int24packed => blk: {
+            const at = data + index * 3;
+            const raw: i32 = @as(i32, at[0]) | (@as(i32, at[1]) << 8) | (@as(i32, @as(i8, @bitCast(at[2]))) << 16);
+            break :blk @as(f32, @floatFromInt(raw)) / int24_scale;
+        },
+        .float32 => @as([*]align(1) const f32, @ptrCast(data))[index],
+    };
+}
+
+pub fn write(kind: Kind, data: [*]u8, index: usize, value: f32) bool {
+    const clipped = value > full_scale or value < -full_scale;
+    const v = std.math.clamp(value, -full_scale, full_scale);
+    switch (kind) {
+        .int16 => @as([*]align(1) i16, @ptrCast(data))[index] = @intFromFloat(std.math.clamp(@round(v * int16_scale), std.math.minInt(i16), std.math.maxInt(i16))),
+        .int24in32 => @as([*]align(1) i32, @ptrCast(data))[index] = int24(v) << int24_shift,
+        .int32 => @as([*]align(1) i32, @ptrCast(data))[index] = @intFromFloat(std.math.clamp(@round(@as(f64, v) * int32_scale), std.math.minInt(i32), std.math.maxInt(i32))),
+        .int24packed => {
+            const sample: u32 = @bitCast(int24(v));
+            const at = data + index * 3;
+            at[0] = @truncate(sample);
+            at[1] = @truncate(sample >> 8);
+            at[2] = @truncate(sample >> 16);
+        },
+        .float32 => @as([*]align(1) f32, @ptrCast(data))[index] = v,
+    }
+    return clipped;
+}
+
+fn int24(v: f32) i32 {
+    return @intFromFloat(std.math.clamp(@round(v * int24_scale), -int24_scale, int24_scale - 1));
+}
+
+pub fn copySample(from: Kind, source: [*]const u8, to: Kind, dest: [*]u8, index: usize) void {
+    if (from == .int24in32 and to == .int32) {
+        @as([*]align(1) i32, @ptrCast(dest))[index] = @as([*]align(1) const i32, @ptrCast(source))[index];
+        return;
+    }
+    if (from == .int24in32 and to == .int24packed) {
+        const word: u32 = @bitCast(@as([*]align(1) const i32, @ptrCast(source))[index]);
+        const at = dest + index * 3;
+        at[0] = @truncate(word >> 8);
+        at[1] = @truncate(word >> 16);
+        at[2] = @truncate(word >> 24);
+        return;
+    }
+    _ = write(to, dest, index, read(from, source, index));
+}

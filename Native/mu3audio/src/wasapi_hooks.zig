@@ -10,6 +10,7 @@ const memory = w32.system.memory;
 const foundation = w32.foundation;
 const HRESULT = w32.zig.HRESULT;
 const Guid = w32.zig.Guid;
+const format = @import("exclusive_format.zig");
 
 pub const Client = audio.IAudioClient;
 pub const Render = audio.IAudioRenderClient;
@@ -19,6 +20,11 @@ pub const InitializeFn = @FieldType(Client.VTable, "Initialize");
 const PaddingFn = @FieldType(Client.VTable, "GetCurrentPadding");
 const BufferSizeFn = @FieldType(Client.VTable, "GetBufferSize");
 const ReleaseFn = @FieldType(Render.VTable, "ReleaseBuffer");
+const GetBufferFn = @FieldType(Render.VTable, "GetBuffer");
+const DefaultFn = @FieldType(Enumerator.VTable, "GetDefaultAudioEndpoint");
+const RegisterFn = @FieldType(Enumerator.VTable, "RegisterEndpointNotificationCallback");
+const UnregisterFn = @FieldType(Enumerator.VTable, "UnregisterEndpointNotificationCallback");
+pub const NotificationClient = audio.IMMNotificationClient;
 
 const AUDIO_HOOKS: i32 = 0x00090000;
 pub const ERR_OK: i32 = 0;
@@ -29,6 +35,7 @@ pub const ERR_PROTECT: i32 = AUDIO_HOOKS | 4;
 
 const thread_query_set_win32_start_address = 9;
 const render_classes = 4;
+const silent_flag: u32 = @intCast(@intFromEnum(audio.AUDCLNT_BUFFERFLAGS_SILENT));
 
 const pe = struct {
     const new_header_field = 0x3C;
@@ -54,6 +61,21 @@ pub const QueueHooks = struct {
     released: *const fn (client: *const Client, frames: u32) void,
 };
 
+pub const Outcome = union(enum) {
+    opened: HRESULT,
+    shared,
+    pass_through,
+};
+
+pub const ExclusiveHooks = struct {
+    open_exclusive: *const fn (client: *const Client, open: Open) Outcome,
+    shared_opened: *const fn () void,
+    invalidated: *const fn (client: *const Client) void,
+    release: *const fn (data: ?[*]u8, frames: u32, silent: bool, queued: ?u32) bool,
+    default_endpoint: *const fn (enumerator: *const Enumerator, out: ?*?*Device) ?HRESULT,
+    notification_client: *const fn (client: ?*NotificationClient) ?*NotificationClient,
+};
+
 extern "ntdll" fn NtQueryInformationThread(
     thread: ?foundation.HANDLE,
     class: i32,
@@ -65,16 +87,22 @@ extern "ntdll" fn NtQueryInformationThread(
 const RenderHooks = struct {
     table: *const Render.VTable,
     release: ReleaseFn,
+    get_buffer: GetBufferFn,
 };
 
 pub var queue: ?QueueHooks = null;
+pub var exclusive: ?ExclusiveHooks = null;
 
 var installed: std.atomic.Value(bool) = .init(false);
 var install_status: i32 = ERR_OK;
 var original_initialize: ?InitializeFn = null;
 var original_padding: ?PaddingFn = null;
 var original_buffer_size: ?BufferSizeFn = null;
+var original_default: ?DefaultFn = null;
+var original_register: ?RegisterFn = null;
+var original_unregister: ?UnregisterFn = null;
 var render_hooks: [render_classes]?RenderHooks = @splat(null);
+var cri_data: ?[*]u8 = null;
 var stream: ?*const Client = null;
 var exclusive_client: std.atomic.Value(usize) = .init(0);
 var cri_base: usize = 0;
@@ -118,8 +146,18 @@ pub fn bufferFrames(client: *const Client, frames: *u32) HRESULT {
     return original_buffer_size.?(client, frames);
 }
 
+pub fn initializeExclusive(client: *const Client, mode: audio.AUDCLNT_SHAREMODE, flags: u32, duration: i64, periodicity: i64, wave: ?*const audio.WAVEFORMATEX, session: ?*const Guid) callconv(.winapi) HRESULT {
+    return original_initialize.?(client, mode, flags, duration, periodicity, wave, session);
+}
+
 pub fn initializeShared(client: *const Client, open: Open) HRESULT {
     return original_initialize.?(client, .SHARED, open.flags, open.duration, open.periodicity, open.format, open.session);
+}
+
+fn queuedFrames() ?u32 {
+    const client = stream orelse return null;
+    var frames: u32 = 0;
+    return if (original_padding.?(client, &frames).failed) null else frames;
 }
 
 fn protect(slot: anytype, value: @TypeOf(slot.*)) bool {
@@ -140,7 +178,8 @@ fn hookRender(client: *const Client) void {
     const slot = for (&render_hooks) |*slot| {
         if (slot.* == null) break slot;
     } else return;
-    slot.* = .{ .table = table, .release = table.ReleaseBuffer };
+    slot.* = .{ .table = table, .release = table.ReleaseBuffer, .get_buffer = table.GetBuffer };
+    _ = protect(&table.GetBuffer, &hookedGetBuffer);
     _ = protect(&table.ReleaseBuffer, &hookedRelease);
 }
 
@@ -160,25 +199,57 @@ fn opened(client: *const Client, is_exclusive: bool) void {
     if (queue) |q| q.opened(client, is_exclusive);
 }
 
+fn openShared(client: *const Client, open: Open) HRESULT {
+    format.shared();
+    const hr = if (queue) |q| q.open_shared(client, open) else initializeShared(client, open);
+    if (!hr.failed) {
+        opened(client, false);
+        if (exclusive) |e| e.shared_opened();
+    }
+    return hr;
+}
+
 fn hookedInitialize(
     client: *const Client,
     mode: audio.AUDCLNT_SHAREMODE,
     flags: u32,
     duration: i64,
     periodicity: i64,
-    format: ?*const audio.WAVEFORMATEX,
+    format_arg: ?*const audio.WAVEFORMATEX,
     session: ?*const Guid,
 ) callconv(.winapi) HRESULT {
-    if (!fromCri(@returnAddress())) return original_initialize.?(client, mode, flags, duration, periodicity, format, session);
-    if (mode == .SHARED) {
-        const open: Open = .{ .flags = flags, .duration = duration, .periodicity = periodicity, .format = format, .session = session };
-        const hr = if (queue) |q| q.open_shared(client, open) else initializeShared(client, open);
-        if (!hr.failed) opened(client, false);
-        return hr;
-    }
+    if (!fromCri(@returnAddress())) return original_initialize.?(client, mode, flags, duration, periodicity, format_arg, session);
+    const open: Open = .{ .flags = flags, .duration = duration, .periodicity = periodicity, .format = format_arg, .session = session };
+    if (mode == .SHARED) return openShared(client, open);
     if (queue) |q| q.exclusive_requested();
-    const hr = original_initialize.?(client, mode, flags, duration, periodicity, format, session);
+    if (exclusive) |e| {
+        switch (e.open_exclusive(client, open)) {
+            .opened => |hr| {
+                if (!hr.failed) opened(client, true);
+                return hr;
+            },
+            .shared => {
+                var shared = open;
+                shared.flags |= audio.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | audio.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                return openShared(client, shared);
+            },
+            .pass_through => {},
+        }
+    }
+    format.shared();
+    const hr = original_initialize.?(client, mode, flags, duration, periodicity, format_arg, session);
     if (!hr.failed) opened(client, true);
+    return hr;
+}
+
+fn hookedGetBuffer(render: *const Render, frames: u32, data: ?*?*u8) callconv(.winapi) HRESULT {
+    const hr = originals(render).get_buffer(render, frames, data);
+    if (hr.failed or !fromCri(@returnAddress())) return hr;
+    const out = data orelse return hr;
+    const device_buffer: [*]u8 = @ptrCast(out.* orelse return hr);
+    const buffer = format.bufferFor(device_buffer);
+    out.* = @ptrCast(buffer);
+    cri_data = buffer;
     return hr;
 }
 
@@ -187,7 +258,12 @@ fn hookedPadding(client: *const Client, padding: ?*u32) callconv(.winapi) HRESUL
     lock();
     defer unlock();
     const hr = original_padding.?(client, padding);
-    if (hr.failed) return hr;
+    if (hr.failed) {
+        if (@as(u32, @bitCast(hr)) == @as(u32, @bitCast(audio.AUDCLNT_E_DEVICE_INVALIDATED)) and isExclusive(client)) {
+            if (exclusive) |e| e.invalidated(client);
+        }
+        return hr;
+    }
     const out = padding orelse return hr;
     if (queue) |q| out.* = q.padding(client, out.*);
     return hr;
@@ -198,12 +274,40 @@ fn hookedRelease(render: *const Render, frames: u32, flags: u32) callconv(.winap
     if (!fromCri(@returnAddress())) return original_release(render, frames, flags);
     lock();
     defer unlock();
-    const hr = original_release(render, frames, flags);
+    var release_flags = flags;
+    if (exclusive) |e| {
+        if (e.release(cri_data, frames, flags & silent_flag != 0, queuedFrames())) release_flags &= ~silent_flag;
+    }
+    format.convert(frames);
+    const hr = original_release(render, frames, release_flags);
     if (hr.failed) return hr;
     if (queue) |q| {
         if (stream) |client| q.released(client, frames);
     }
     return hr;
+}
+
+fn hookedDefault(enumerator: *const Enumerator, flow: audio.EDataFlow, role: audio.ERole, out: ?*?*Device) callconv(.winapi) HRESULT {
+    if (flow == .eRender and fromCri(@returnAddress())) {
+        if (exclusive) |e| {
+            if (e.default_endpoint(enumerator, out)) |hr| return hr;
+        }
+    }
+    return original_default.?(enumerator, flow, role, out);
+}
+
+fn hookedRegister(enumerator: *const Enumerator, client: ?*NotificationClient) callconv(.winapi) HRESULT {
+    if (fromCri(@returnAddress())) {
+        if (exclusive) |e| return original_register.?(enumerator, e.notification_client(client));
+    }
+    return original_register.?(enumerator, client);
+}
+
+fn hookedUnregister(enumerator: *const Enumerator, client: ?*NotificationClient) callconv(.winapi) HRESULT {
+    if (fromCri(@returnAddress())) {
+        if (exclusive) |e| return original_unregister.?(enumerator, e.notification_client(client));
+    }
+    return original_unregister.?(enumerator, client);
 }
 
 pub fn install() i32 {
@@ -231,7 +335,14 @@ fn installHooks() i32 {
     original_initialize = table.Initialize;
     original_padding = table.GetCurrentPadding;
     original_buffer_size = table.GetBufferSize;
+    const enumerators: *Enumerator.VTable = @constCast(enumerator.vtable);
+    original_default = enumerators.GetDefaultAudioEndpoint;
+    original_register = enumerators.RegisterEndpointNotificationCallback;
+    original_unregister = enumerators.UnregisterEndpointNotificationCallback;
     if (!protect(&table.GetCurrentPadding, &hookedPadding)) return ERR_PROTECT;
     if (!protect(&table.Initialize, &hookedInitialize)) return ERR_PROTECT;
+    if (!protect(&enumerators.GetDefaultAudioEndpoint, &hookedDefault)) return ERR_PROTECT;
+    if (!protect(&enumerators.RegisterEndpointNotificationCallback, &hookedRegister)) return ERR_PROTECT;
+    if (!protect(&enumerators.UnregisterEndpointNotificationCallback, &hookedUnregister)) return ERR_PROTECT;
     return ERR_OK;
 }
