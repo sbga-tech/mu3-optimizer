@@ -160,6 +160,29 @@ pub fn release() void {
     h.thread = null;
 }
 
+var stood_down = false;
+
+pub fn standDown() void {
+    const h = if (holder) |*h| h else return;
+    if (h.thread == null) return;
+    release();
+    stood_down = true;
+}
+
+pub fn resumeAfterStandDown() void {
+    if (!stood_down) return;
+    stood_down = false;
+    const h = &holder.?;
+    _ = k32.ResetEvent(h.stop);
+    _ = k32.ResetEvent(h.opened);
+    h.thread = std.Thread.spawn(.{}, hold, .{h}) catch return;
+    _ = k32.WaitForSingleObject(h.opened, std.math.maxInt(u32));
+    if (h.status != ERR_OK) {
+        h.thread.?.join();
+        h.thread = null;
+    }
+}
+
 pub fn lastDetail() i32 {
     return detail;
 }

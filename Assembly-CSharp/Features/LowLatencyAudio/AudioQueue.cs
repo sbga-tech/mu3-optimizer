@@ -43,6 +43,7 @@ internal static class AudioQueue
         public uint Excess;
         public Mixing Mixing;
         public uint LeadMicroseconds;
+        public uint Exclusive;
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -117,7 +118,8 @@ internal static class AudioQueue
         }
         _chartQueue = state.Queue;
         _lastMixing = state.Mixing;
-        Report(state.Mixing);
+        if (state.Exclusive == 0)
+            Report(state.Mixing);
         return state.Excess == 0 ? 0f : (float)(state.Excess + state.Period) / state.Rate;
     }
 

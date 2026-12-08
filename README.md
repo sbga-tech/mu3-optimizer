@@ -296,7 +296,7 @@ If your PC cannot keep the shortest delay during a song, the mod switches to a s
 
 While the game runs, other programs on the same output device also use a shorter audio step, and Windows uses slightly more processor time for sound. Both go back to normal about 10 seconds after the game closes. Other output devices are not affected. If your output device has no shorter step, sound still comes out sooner, a few milliseconds less so; the game log says when this is the case.
 
-ShortQueue does nothing with the game's exclusive mode (`[Sound] WasapiExclusive=1`).
+With the game's exclusive mode (`[Sound] WasapiExclusive=1`), sound comes out sooner as well.
 
 ### `CompactSE`
 

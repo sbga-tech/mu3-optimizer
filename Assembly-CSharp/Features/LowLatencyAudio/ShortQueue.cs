@@ -1,6 +1,5 @@
 using MonoMod;
 using MU3.App;
-using MU3.Util;
 using UnityEngine;
 
 namespace MU3.Mod.LowLatencyAudio;
@@ -23,11 +22,6 @@ internal static class ShortQueue
     {
         if (!MonoMod.LowLatencyAudioConfig.ShortQueue)
             return;
-        if (Singleton<MU3.Sys.System>.instance.config.isWasapiExclusive)
-        {
-            Debug.Log(LogPrefix + Name + " is off: it does not work with the game's exclusive mode ([Sound] WasapiExclusive=1).");
-            return;
-        }
         var stepsPerSecond = AudioSteps.Start(application);
         AudioPeriod.Start(application);
         if (stepsPerSecond == 0)
