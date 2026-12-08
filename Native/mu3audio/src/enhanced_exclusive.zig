@@ -73,7 +73,6 @@ const hundred_ns_per_second = 10_000_000;
 const ms_per_second = 1000;
 const ppm = 1_000_000;
 const max_text = default.max_text;
-const max_channels = 8;
 const interface_prefix = std.unicode.utf8ToUtf16LeStringLiteral("\\\\?\\");
 
 const when_not_engaged: hooks.Outcome = .shared;
@@ -135,7 +134,7 @@ const Copy = struct {
     buffer: u32,
     target: u32,
     out: pcm.Format,
-    channels: u32,
+    remix: pcm.Remix,
 };
 
 var started: std.atomic.Value(bool) = .init(false);
@@ -169,7 +168,7 @@ var limited: std.atomic.Value(bool) = .init(false);
 var step_bits: std.atomic.Value(u64) = .init(@bitCast(@as(f64, 1)));
 var reopened: ?*const hooks.Client = null;
 
-var window: [4][max_channels]f32 = std.mem.zeroes([4][max_channels]f32);
+var window: [4][pcm.max_channels]f32 = std.mem.zeroes([4][pcm.max_channels]f32);
 var position: f64 = 0;
 
 fn code(hr: HRESULT) i32 {
@@ -312,14 +311,15 @@ fn openCopy(device: *audio.IMMDevice, hr: *HRESULT) ?Copy {
     if (hr.failed) return null;
     const mix_format = found orelse return null;
     defer ole32.CoTaskMemFree(mix_format);
-    const out = pcm.ofMix(mix_format) orelse {
+    const cable = exclusive_format.parse(mix_format) orelse {
         hr.* = audio.AUDCLNT_E_UNSUPPORTED_FORMAT;
         return null;
     };
-    if (out.channels < 2) {
+    const out = cable.format;
+    const remix = pcm.Remix.init(.{ .channels = game.channels, .mask = mask }, .{ .channels = out.channels, .mask = cable.mask }) orelse {
         hr.* = audio.AUDCLNT_E_UNSUPPORTED_FORMAT;
         return null;
-    }
+    };
     hr.* = client.Initialize(.SHARED, 0, Policy.copy_buffer_ms * (hundred_ns_per_second / ms_per_second), 0, mix_format, null);
     if (hr.failed) return null;
     var buffer: u32 = 0;
@@ -340,7 +340,7 @@ fn openCopy(device: *audio.IMMDevice, hr: *HRESULT) ?Copy {
         .buffer = buffer,
         .target = @min(step_frames * Policy.copy_target_steps, buffer / 2),
         .out = out,
-        .channels = if (out.channels >= game.channels) game.channels else 2,
+        .remix = remix,
     };
 }
 
@@ -530,32 +530,9 @@ fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) f32 {
     return ((c3 * t + c2) * t + c1) * t + b;
 }
 
-const Channel = struct {
-    const front_left = 0;
-    const front_right = 1;
-    const center = 2;
-    const back_left = 4;
-    const back_right = 5;
-};
-
-const downmix_gain: f32 = std.math.sqrt1_2;
-
-fn frameOf(data: ?[*]const u8, index: usize, channels: u32) [max_channels]f32 {
-    var f = std.mem.zeroes([max_channels]f32);
-    const bytes = data orelse return f;
-    const base = index * game.channels;
-    if (channels >= game.channels) {
-        for (0..game.channels) |c| f[c] = pcm.read(game.kind, bytes, base + c);
-        return f;
-    }
-    f[0] = pcm.read(game.kind, bytes, base + Channel.front_left);
-    f[1] = pcm.read(game.kind, bytes, base + Channel.front_right);
-    if (game.channels > Channel.back_right) {
-        const center = pcm.read(game.kind, bytes, base + Channel.center);
-        f[0] += downmix_gain * (center + pcm.read(game.kind, bytes, base + Channel.back_left));
-        f[1] += downmix_gain * (center + pcm.read(game.kind, bytes, base + Channel.back_right));
-    }
-    return f;
+fn frameOf(data: ?[*]const u8, index: usize, remix: *const pcm.Remix) [pcm.max_channels]f32 {
+    const bytes = data orelse return std.mem.zeroes([pcm.max_channels]f32);
+    return remix.frame(game.kind, bytes, index);
 }
 
 fn outputsFor(frames: u32, step: f64) u32 {
@@ -565,7 +542,7 @@ fn outputsFor(frames: u32, step: f64) u32 {
 
 fn write(data: ?[*]const u8, frames: u32, silent: bool, queued: ?u32) void {
     if (!copying.load(.acquire)) return;
-    const c = copy orelse return;
+    const c = if (copy) |*v| v else return;
     var padding: u32 = 0;
     var hr = c.client.GetCurrentPadding(&padding);
     if (hr.failed) return stopCopy(hr);
@@ -589,14 +566,13 @@ fn write(data: ?[*]const u8, frames: u32, silent: bool, queued: ?u32) void {
         window[0] = window[1];
         window[1] = window[2];
         window[2] = window[3];
-        window[3] = frameOf(source, i, c.channels);
+        window[3] = frameOf(source, i, &c.remix);
         while (position < 1) : (position += step) {
             if (produced < fit) {
                 const t: f32 = @floatCast(position);
                 const base = @as(usize, produced) * c.out.channels;
                 for (0..c.out.channels) |ch| {
-                    const value = if (ch < c.channels) hermite(window[0][ch], window[1][ch], window[2][ch], window[3][ch], t) else 0;
-                    _ = pcm.write(c.out.kind, dst, base + ch, value);
+                    _ = pcm.write(c.out.kind, dst, base + ch, hermite(window[0][ch], window[1][ch], window[2][ch], window[3][ch], t));
                 }
             }
             produced += 1;

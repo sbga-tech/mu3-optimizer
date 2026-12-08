@@ -50,6 +50,7 @@ If the game crashes, Windows' output stays on CABLE Input and you hear nothing f
 
 ## Good to know
 
+- The game follows the speaker setup chosen in Windows, stereo or surround. On stereo headphones or speakers, its centre and surround sound plays from the left and right, as it does without exclusive mode.
 - Windows' and your sound driver's sound effects, such as an equalizer, bass management or loudness, do not apply to the game, so it can sound different.
 - If the game and another program are both loud at the same moment, the peaks are cut off.
 - A program that sends its sound in bursts, such as some lighting software, can be interrupted briefly. The game log names it.

@@ -21,6 +21,13 @@ pub const Format = extern struct {
 
 const extensible_extra_bytes = 22;
 const front_pair_mask = 0x3;
+const front_left_speaker: u32 = 0x1;
+const front_right_speaker: u32 = 0x2;
+const lfe_speaker: u32 = 0x8;
+const left_speakers: u32 = 0x1 | 0x10 | 0x40 | 0x200 | 0x1000 | 0x8000;
+const right_speakers: u32 = 0x2 | 0x20 | 0x80 | 0x400 | 0x4000 | 0x20000;
+const folded_gain: f32 = std.math.sqrt1_2;
+pub const max_channels = 8;
 const five_one_mask = 0x3F;
 const five_one_channels = 6;
 const int16_scale: f32 = 32768;
@@ -70,6 +77,55 @@ pub fn waveWithMask(f: Format, mask: u32) audio.WAVEFORMATEXTENSIBLE {
         .SubFormat = if (f.kind == .float32) mm.CLSID_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT.* else ks.CLSID_KSDATAFORMAT_SUBTYPE_PCM.*,
     };
 }
+
+pub const Layout = struct {
+    channels: u32,
+    mask: u32,
+};
+
+fn fits(layout: Layout) bool {
+    return layout.channels >= 1 and layout.channels <= max_channels and @popCount(layout.mask) == layout.channels;
+}
+
+fn slot(mask: u32, speaker: u32) usize {
+    return @popCount(mask & (speaker - 1));
+}
+
+pub const Remix = struct {
+    from: u32,
+    to: u32,
+    gains: [max_channels][max_channels]f32,
+
+    pub fn init(from: Layout, to: Layout) ?Remix {
+        if (!fits(from) or !fits(to) or to.mask & front_pair_mask != front_pair_mask) return null;
+        var remix: Remix = .{ .from = from.channels, .to = to.channels, .gains = std.mem.zeroes([max_channels][max_channels]f32) };
+        const left = slot(to.mask, front_left_speaker);
+        const right = slot(to.mask, front_right_speaker);
+        var rest = from.mask;
+        var source: usize = 0;
+        while (rest != 0) : (source += 1) {
+            const speaker = rest & (0 -% rest);
+            rest &= rest - 1;
+            if (to.mask & speaker != 0) {
+                remix.gains[slot(to.mask, speaker)][source] = 1;
+            } else if (speaker != lfe_speaker) {
+                if (speaker & right_speakers == 0) remix.gains[left][source] = folded_gain;
+                if (speaker & left_speakers == 0) remix.gains[right][source] = folded_gain;
+            }
+        }
+        return remix;
+    }
+
+    pub fn frame(self: *const Remix, kind: Kind, data: [*]const u8, index: usize) [max_channels]f32 {
+        var out = std.mem.zeroes([max_channels]f32);
+        const base = index * self.from;
+        for (0..self.from) |source| {
+            const value = read(kind, data, base + source);
+            for (0..self.to) |dest| out[dest] += self.gains[dest][source] * value;
+        }
+        return out;
+    }
+};
 
 pub fn ofMix(mix: *const audio.WAVEFORMATEX) ?Format {
     const tag: u32 = mix.wFormatTag;

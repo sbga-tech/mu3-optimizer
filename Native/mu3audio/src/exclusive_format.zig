@@ -3,6 +3,7 @@ const w32 = @import("win32");
 const pcm = @import("pcm.zig");
 
 const audio = w32.media.audio;
+const ole32 = w32.ole32;
 const HRESULT = w32.zig.HRESULT;
 
 const substitutes = [_]pcm.Kind{ .int32, .int24packed, .float32, .int24in32, .int16 };
@@ -12,10 +13,16 @@ pub const Choice = struct {
     cri: pcm.Format,
     device: pcm.Format,
     mask: u32,
+    remix: ?pcm.Remix,
 
     pub fn substituted(self: Choice) bool {
-        return self.cri.kind != self.device.kind;
+        return self.cri.kind != self.device.kind or self.remix != null;
     }
+};
+
+const Candidate = struct {
+    layout: pcm.Layout,
+    remix: ?pcm.Remix,
 };
 
 var active: ?Choice = null;
@@ -62,12 +69,47 @@ fn lists(client: *audio.IAudioClient, f: pcm.Format, mask: u32) bool {
     return @as(i32, @bitCast(supported(client, f, mask))) == 0;
 }
 
+fn speakerSetup(device: *audio.IMMDevice, cri: pcm.Format, mask: u32) ?Candidate {
+    const client = activate(device) orelse return null;
+    defer _ = client.IUnknown.Release();
+    var found: ?*audio.WAVEFORMATEX = null;
+    if (client.GetMixFormat(&found).failed) return null;
+    const mix = found orelse return null;
+    defer ole32.CoTaskMemFree(mix);
+    const setup = parse(mix) orelse return null;
+    if (setup.format.channels == cri.channels) return null;
+    const layout: pcm.Layout = .{ .channels = setup.format.channels, .mask = setup.mask };
+    const remix = pcm.Remix.init(.{ .channels = cri.channels, .mask = mask }, layout) orelse return null;
+    return .{ .layout = layout, .remix = remix };
+}
+
+fn speakerSetupFirstWhenFewer(device: *audio.IMMDevice, cri: pcm.Format, mask: u32) [2]?Candidate {
+    const game: Candidate = .{ .layout = .{ .channels = cri.channels, .mask = mask }, .remix = null };
+    const setup = speakerSetup(device, cri, mask) orelse return .{ game, null };
+    return if (setup.layout.channels < cri.channels) .{ setup, game } else .{ game, setup };
+}
+
+fn kindsFrom(first: pcm.Kind) [substitutes.len]pcm.Kind {
+    var order: [substitutes.len]pcm.Kind = undefined;
+    order[0] = first;
+    var n: usize = 1;
+    for (substitutes) |kind| {
+        if (kind == first) continue;
+        order[n] = kind;
+        n += 1;
+    }
+    return order;
+}
+
 pub fn listed(device: *audio.IMMDevice, cri: pcm.Format, mask: u32) bool {
+    const order = speakerSetupFirstWhenFewer(device, cri, mask);
     const client = activate(device) orelse return false;
     defer _ = client.IUnknown.Release();
-    if (lists(client, cri, mask)) return true;
-    for (substitutes) |kind| {
-        if (lists(client, .{ .kind = kind, .channels = cri.channels, .rate = cri.rate }, mask)) return true;
+    for (order) |candidate| {
+        const c = candidate orelse continue;
+        for (kindsFrom(cri.kind)) |kind| {
+            if (lists(client, .{ .kind = kind, .channels = c.layout.channels, .rate = cri.rate }, c.layout.mask)) return true;
+        }
     }
     return false;
 }
@@ -94,11 +136,12 @@ fn opens(device: *audio.IMMDevice, f: pcm.Format, mask: u32, trial: Trial, refus
 }
 
 pub fn choose(device: *audio.IMMDevice, cri: pcm.Format, mask: u32, trial: Trial, refused: *Refused) ?Choice {
-    if (opens(device, cri, mask, trial, refused)) return .{ .cri = cri, .device = cri, .mask = mask };
-    for (substitutes) |kind| {
-        if (kind == cri.kind) continue;
-        const f: pcm.Format = .{ .kind = kind, .channels = cri.channels, .rate = cri.rate };
-        if (opens(device, f, mask, trial, refused)) return .{ .cri = cri, .device = f, .mask = mask };
+    for (speakerSetupFirstWhenFewer(device, cri, mask)) |candidate| {
+        const c = candidate orelse continue;
+        for (kindsFrom(cri.kind)) |kind| {
+            const f: pcm.Format = .{ .kind = kind, .channels = c.layout.channels, .rate = cri.rate };
+            if (opens(device, f, c.layout.mask, trial, refused)) return .{ .cri = cri, .device = f, .mask = c.layout.mask, .remix = c.remix };
+        }
     }
     return null;
 }
@@ -134,9 +177,17 @@ pub fn bufferFor(device_buffer: [*]u8) [*]u8 {
 }
 
 pub fn convert(frames: u32) void {
-    const choice = active orelse return;
+    const choice = if (active) |*c| c else return;
     const out = real orelse return;
-    const samples = @as(usize, frames) * choice.cri.channels;
-    for (0..samples) |i| pcm.copySample(choice.cri.kind, shadow.ptr, choice.device.kind, out, i);
     real = null;
+    const remix = if (choice.remix) |*r| r else {
+        const samples = @as(usize, frames) * choice.cri.channels;
+        for (0..samples) |i| pcm.copySample(choice.cri.kind, shadow.ptr, choice.device.kind, out, i);
+        return;
+    };
+    for (0..frames) |frame| {
+        const mixed = remix.frame(choice.cri.kind, shadow.ptr, frame);
+        const base = frame * choice.device.channels;
+        for (0..choice.device.channels) |c| _ = pcm.write(choice.device.kind, out, base + c, mixed[c]);
+    }
 }
