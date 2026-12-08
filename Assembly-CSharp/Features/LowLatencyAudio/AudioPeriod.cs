@@ -47,6 +47,8 @@ internal static class AudioPeriod
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int DetailDelegate();
 
+    private const string NotShortened = ": Windows did not shorten the audio step, so sound comes out a few milliseconds later than it could";
+
     private static ReleaseDelegate _release;
 
     internal static void Start(ApplicationMU3 application)
@@ -60,35 +62,26 @@ internal static class AudioPeriod
                 case AudioPeriodStatus.Success:
                     _release = module.GetFunction<ReleaseDelegate>("mu3_audio_period_release");
                     application.gameObject.AddComponent<Releaser>();
-                    if (periods.Current == periods.Minimum)
-                        Debug.Log(LogPrefix + Name + ": audio engine period " + Frames(periods.Minimum, periods.Rate)
-                                  + ", default " + Frames(periods.Default, periods.Rate) + ".");
-                    else
-                        Debug.LogWarning(LogPrefix + Name + ": asked for " + Frames(periods.Minimum, periods.Rate)
-                                         + ", default " + Frames(periods.Default, periods.Rate)
-                                         + ", but the audio engine runs at " + Frames(periods.Current, periods.Rate) + ".");
+                    if (periods.Current != periods.Minimum)
+                        Debug.LogWarning(LogPrefix + Name + NotShortened + ".");
                     break;
                 case AudioPeriodStatus.AlreadyMinimum:
-                    Debug.Log(LogPrefix + Name + ": the audio engine period is already at its minimum, "
-                              + Frames(periods.Current, periods.Rate) + ".");
                     break;
                 case AudioPeriodStatus.NoShorterPeriod:
-                    Debug.Log(LogPrefix + Name + ": the output device offers no period shorter than its default, "
-                              + Frames(periods.Default, periods.Rate) + "; the sound server steps and the queue still apply.");
+                    Debug.Log(LogPrefix + Name + ": your output device has no shorter audio step, so sound comes out a few milliseconds later than it could.");
                     break;
                 case AudioPeriodStatus.NeedsWindows10:
-                    Debug.Log(LogPrefix + Name + ": the audio engine period stays at its default because it needs Windows 10 or later; the sound server steps and the queue still apply.");
+                    Debug.Log(LogPrefix + Name + ": sound comes out a few milliseconds later than it could; the shortest delay needs Windows 10 or later.");
                     break;
                 default:
                     var detail = module.GetFunction<DetailDelegate>("mu3_audio_period_detail")();
-                    Debug.LogWarning(LogPrefix + Name + ": audio engine period not shortened: " + status + " (0x" + ((int)status).ToString("X8")
-                                     + ", HRESULT 0x" + detail.ToString("X8") + "); the sound server steps and the queue still apply.");
+                    Debug.LogWarning(LogPrefix + Name + NotShortened + " (0x" + (detail != 0 ? detail : (int)status).ToString("X8") + ").");
                     break;
             }
         }
         catch (Exception exception)
         {
-            Debug.LogError(LogPrefix + Name + ": audio engine period activation failed: " + exception);
+            Debug.LogWarning(LogPrefix + Name + NotShortened + " (" + exception.Message + ").");
         }
     }
 

@@ -17,13 +17,8 @@ internal static class AudioSteps
         var prefab = field == null ? null : field.GetValue(application) as GameObject;
         var initializer = prefab == null ? null : prefab.GetComponent<CriWareInitializer>();
         if (initializer == null || initializer.atomConfig == null)
-        {
-            Debug.LogWarning(LogPrefix + Name + ": sound server steps unchanged: the game's sound initializer was not found.");
             return 0;
-        }
-        var previous = initializer.atomConfig.serverFrequency;
         initializer.atomConfig.serverFrequency = StepsPerSecond;
-        Debug.Log(LogPrefix + Name + ": sound server " + StepsPerSecond + " steps per second, game default " + previous + ".");
         return StepsPerSecond;
     }
 }

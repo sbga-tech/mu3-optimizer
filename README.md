@@ -284,23 +284,19 @@ It needs `FlipModel` and `VSync=1`; without either, the setting does nothing.
 
 ## Low latency audio
 
-`LowLatencyAudio` shortens the time between a sound starting and it reaching the output device. `ShortQueue` comes from a second native library embedded in the mod. Set `LowLatencyAudio=0` to turn all its parts off, or turn each one off separately under `[Optimization.LowLatencyAudio]`.
+`LowLatencyAudio` makes hit sounds and music come out sooner. Set `LowLatencyAudio=0` to turn all its parts off, or turn each one off separately under `[Optimization.LowLatencyAudio]`.
 
 ### `ShortQueue`
 
-Every sound the game plays waits in three places before it reaches your speakers or headphones. The game's sound library mixes new sounds in steps, 120 per second. It keeps about 20 ms of sound queued for Windows. And Windows mixes the sound of every program in fixed steps, usually 10 ms each. With this setting, the mod shortens all three while the game runs:
+Hit sounds and music come out sooner. In testing with one USB audio device, hit sounds came out in about 17 ms instead of 42 ms, also with busy programs running alongside, and frames took about as long as before.
 
-- The sound library mixes 500 steps per second.
-- Windows uses the shortest step the sound driver offers on the default output device.
-- While a song plays, the sound library mixes each batch of new sound just before Windows takes it, so little more than what Windows takes next is queued. If your PC cannot keep that timing, the mod fills the queue first, so nothing drops out, and then steps back to a short queue for the rest of the session. That queue starts at the shortest length the sound library's steps allow. If it runs empty during a song, which you hear as a brief dropout, it lengthens at once, and later songs keep the longer queue unless such dropouts stay rarer than one per hour of play. In menus and while a song loads, the queue keeps its usual length. There is nothing to tune.
+The music comes out about 42 ms earlier against the notes on screen. If you tuned the game's timing setting to your ears, you may need to tune it again.
 
-In testing with one USB audio device, whose steps are 10 ms by default and 7 ms at the shortest, hit sounds came out in about 17 ms instead of 42 ms, also with busy programs running alongside, and frames took about as long as before. After a step back to the queue, hit sounds come out in about 22 ms; under heavy load a song can then have a brief dropout, and the queue grows to about 24 ms in the following songs.
+If your PC cannot keep the shortest delay during a song, the mod switches to a slightly longer one (hit sounds in about 22 ms) and says so in the game log. If the sound breaks up briefly during a song, the delay grows a little, and later songs keep it.
 
-The music comes out sooner as well, about 42 ms earlier against the notes on screen (about 37 ms after a step back to the queue). If you tuned the game's timing setting to your ears, you may need to tune it again.
+While the game runs, other programs on the same output device also use a shorter audio step, and Windows uses slightly more processor time for sound. Both go back to normal about 10 seconds after the game closes. Other output devices are not affected. If your output device has no shorter step, sound still comes out sooner, a few milliseconds less so; the game log says when this is the case.
 
-While the game runs, every other program playing on the same device, such as a browser, voice chat or system sounds, also uses the shorter Windows step, and the Windows audio service uses about 1 ms more processor time per second. Windows returns to its usual step about 10 seconds after the game closes. Other output devices are not affected. If the default output device changes while the game runs, the new device keeps its usual step.
-
-If the sound driver offers no shorter step, the other two parts still apply, and hit sounds come out a few milliseconds later than with the shorter step. On such a device, a sudden heavy load on the PC can cause a brief dropout before the queue lengthens. The setting does nothing when the game's sound uses exclusive mode (`[Sound] WasapiExclusive=1`). The game log shows what was applied, or why a part did nothing. During a song it also says how far ahead sound is mixed, and when and why the mod steps back to the queue. After each song it says how close the mixing came to Windows' steps.
+ShortQueue does nothing with the game's exclusive mode (`[Sound] WasapiExclusive=1`).
 
 ### `CompactSE`
 

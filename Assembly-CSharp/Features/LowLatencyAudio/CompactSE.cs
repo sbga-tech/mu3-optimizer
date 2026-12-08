@@ -40,8 +40,7 @@ internal static class CompactSE
         _startMilliseconds = new Dictionary<int, int>(FirstAudibleMilliseconds.Count);
         foreach (var cue in FirstAudibleMilliseconds)
             _startMilliseconds[cue.Key] = (int)Math.Floor(cue.Value - LargestSeekOvershootMilliseconds);
-        Debug.Log(LogPrefix + Name + ": tap sounds that open with silence start just before their first sound when played alone ("
-            + _startMilliseconds.Count + " sounds); critical notes keep their two-part sound.");
+        Debug.Log(LogPrefix + Name + " is on.");
     }
 
     internal static void EnterNote(NoteType note)
