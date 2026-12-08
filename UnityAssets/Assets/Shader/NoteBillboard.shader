@@ -9,6 +9,12 @@ Shader "MU3Mod/2DNotes"
         _Mirror ("Mirror X", Float) = 0
         [HideInInspector]
         _DepthOffset ("Depth Offset", Float) = 0
+        [Enum(Off,0,On,1)]
+        _ZWrite ("Depth Write", Float) = 1
+        [Enum(UnityEngine.Rendering.BlendMode)]
+        _SrcBlend ("Source Blend", Float) = 1
+        [Enum(UnityEngine.Rendering.BlendMode)]
+        _DstBlend ("Destination Blend", Float) = 0
     }
 
     SubShader
@@ -18,7 +24,8 @@ Shader "MU3Mod/2DNotes"
         Tags { "Queue"="AlphaTest" "RenderType"="TransparentCutout" "IgnoreProjector"="True" }
 
         Cull Off
-        ZWrite On
+        ZWrite [_ZWrite]
+        Blend [_SrcBlend] [_DstBlend]
         Offset 0, [_DepthOffset]
         Lighting Off
 

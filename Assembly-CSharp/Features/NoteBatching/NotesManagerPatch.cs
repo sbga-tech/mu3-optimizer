@@ -12,6 +12,8 @@ public class NotesManagerPatch : NotesManager
     // rqBase → (material + mesh key → instanced material).
     private Dictionary<int, Dictionary<int, Material>> _instancedMaterials;
 
+    private Dictionary<int, Dictionary<int, int>> _layerOffsets;
+
     // Uses (noteType << 16 | index) to avoid collisions across NotesCache pools.
     private HashSet<int> _processedItems;
 
@@ -152,12 +154,113 @@ public class NotesManagerPatch : NotesManager
         }
     }
 
+    private static bool layerKey(Renderer renderer, out int key)
+    {
+        var shared = renderer.sharedMaterial;
+        if (shared == null)
+        {
+            key = 0;
+            return false;
+        }
+
+        var meshFilter = renderer.GetComponent<MeshFilter>();
+        var mesh = meshFilter != null ? meshFilter.sharedMesh : null;
+        const int prime = 397;
+        key = (shared.GetInstanceID() * prime) ^ (mesh != null ? mesh.GetInstanceID() : 0);
+        return true;
+    }
+
+    private static Dictionary<int, Dictionary<int, int>> orderLayers()
+    {
+        var prefabs = MU3.Util.SingletonMonoBehaviour<AssetAssign>.instance.note.assigns;
+        var groups = new Dictionary<int, List<List<int>>>();
+        foreach (var noteModel in NotesTable.noteModelTbl)
+        {
+            var prefab = prefabs[(int)noteModel.assetType];
+            if (prefab == null)
+                continue;
+
+            var rqBase = getOptimalRenderQueue(noteModel.type, out var rq) ? rq : noteModel.renderQueue;
+            if (!groups.TryGetValue(rqBase, out var sequences))
+            {
+                sequences = new List<List<int>>();
+                groups[rqBase] = sequences;
+            }
+
+            var sequence = new List<int>();
+            foreach (var renderer in prefab.GetComponentsInChildren<Renderer>())
+            {
+                if (layerKey(renderer, out var key))
+                    sequence.Add(key);
+            }
+            sequences.Add(sequence);
+        }
+
+        var offsets = new Dictionary<int, Dictionary<int, int>>();
+        foreach (var group in groups)
+            offsets[group.Key] = mergeLayers(group.Value);
+        return offsets;
+    }
+
+    private static Dictionary<int, int> mergeLayers(List<List<int>> sequences)
+    {
+        var seen = new List<int>();
+        var below = new Dictionary<int, HashSet<int>>();
+        foreach (var sequence in sequences)
+        {
+            for (var i = 0; i < sequence.Count; i++)
+            {
+                var key = sequence[i];
+                if (!below.TryGetValue(key, out var keys))
+                {
+                    keys = new HashSet<int>();
+                    below[key] = keys;
+                    seen.Add(key);
+                }
+                for (var j = 0; j < i; j++)
+                {
+                    if (sequence[j] != key)
+                        keys.Add(sequence[j]);
+                }
+            }
+        }
+
+        var offsets = new Dictionary<int, int>();
+        while (offsets.Count < seen.Count)
+        {
+            var next = -1;
+            var fallback = -1;
+            for (var i = 0; i < seen.Count && next < 0; i++)
+            {
+                var key = seen[i];
+                if (offsets.ContainsKey(key))
+                    continue;
+                if (fallback < 0)
+                    fallback = i;
+                var ready = true;
+                foreach (var lower in below[key])
+                {
+                    if (!offsets.ContainsKey(lower))
+                    {
+                        ready = false;
+                        break;
+                    }
+                }
+                if (ready)
+                    next = i;
+            }
+            offsets[seen[next >= 0 ? next : fallback]] = offsets.Count;
+        }
+        return offsets;
+    }
 
     [MonoModReplace]
     public new NotesCacheItem createNoteModel(NoteModel noteModel)
     {
         if (_instancedMaterials == null)
             _instancedMaterials = new Dictionary<int, Dictionary<int, Material>>();
+        if (_layerOffsets == null)
+            _layerOffsets = orderLayers();
         if (_processedItems == null)
             _processedItems = new HashSet<int>();
         if (_mirrorApplied == null)
@@ -180,26 +283,28 @@ public class NotesManagerPatch : NotesManager
                 matCache = new Dictionary<int, Material>();
                 _instancedMaterials[rqBase] = matCache;
             }
+            if (!_layerOffsets.TryGetValue(rqBase, out var offsets))
+            {
+                offsets = new Dictionary<int, int>();
+                _layerOffsets[rqBase] = offsets;
+            }
 
             var renderers = notesCacheItem.go.GetComponentsInChildren<Renderer>();
             foreach (var renderer in renderers)
             {
-                var shared = renderer.sharedMaterial;
-                if (shared == null)
+                if (!layerKey(renderer, out var matMeshKey))
                     continue;
-
-                // Only the same material + mesh can share a queue safely.
-                var meshFilter = renderer.GetComponent<MeshFilter>();
-                var mesh = meshFilter != null ? meshFilter.sharedMesh : null;
-                const int prime = 397;
-                var matMeshKey = (shared.GetInstanceID() * prime) ^
-                                 (mesh != null ? mesh.GetInstanceID() : 0);
 
                 if (!matCache.TryGetValue(matMeshKey, out var instanced))
                 {
-                    instanced = new Material(shared)
+                    if (!offsets.TryGetValue(matMeshKey, out var offset))
                     {
-                        renderQueue = rqBase + matCache.Count
+                        offset = offsets.Count;
+                        offsets[matMeshKey] = offset;
+                    }
+                    instanced = new Material(renderer.sharedMaterial)
+                    {
+                        renderQueue = rqBase + offset
                     };
                     if (instanced.HasProperty("_DepthOffset"))
                         instanced.SetFloat("_DepthOffset", getCoplanarDepthOffset(rqBase));
