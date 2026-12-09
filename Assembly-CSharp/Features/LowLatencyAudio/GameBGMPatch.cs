@@ -21,6 +21,11 @@ public class GameBGMPatch : GameBGM
 
     public void playMusic(MusicData musicData, int startMsec)
     {
+        if (!MonoMod.LowLatencyAudioConfig.ShortQueue)
+        {
+            orig_playMusic(musicData, startMsec);
+            return;
+        }
         var hold = AudioQueue.ChartStart();
         if (hold <= 0f)
         {

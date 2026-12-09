@@ -160,6 +160,8 @@ internal static class AudioQueue
     [MonoModIfFlag(nameof(PatchConfig.LowLatencyAudio))]
     internal static void LeavePlay(PlayMusic playMusic)
     {
+        if (!MonoMod.LowLatencyAudioConfig.ShortQueue)
+            return;
         ChartEnd();
     }
 
@@ -167,6 +169,8 @@ internal static class AudioQueue
     [MonoModIfFlag(nameof(PatchConfig.LowLatencyAudio))]
     internal static void EnterEnd(PlayMusic playMusic)
     {
+        if (!MonoMod.LowLatencyAudioConfig.ShortQueue)
+            return;
         ChartEnd();
     }
 

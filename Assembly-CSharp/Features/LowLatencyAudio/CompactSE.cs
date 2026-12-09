@@ -74,6 +74,11 @@ public class CompactSENotesManagerPatch : NotesManager
 
     public void playNoteSE(Judge result, NoteType note)
     {
+        if (!MonoMod.LowLatencyAudioConfig.CompactSE)
+        {
+            orig_playNoteSE(result, note);
+            return;
+        }
         CompactSE.EnterNote(note);
         try
         {
@@ -94,6 +99,8 @@ public class CompactSESoundManagerPatch : SoundManager
 
     public HandleInfo playVolume(ACBData acbData, int mu3id, bool isLoop, float volume)
     {
+        if (!MonoMod.LowLatencyAudioConfig.CompactSE)
+            return orig_playVolume(acbData, mu3id, isLoop, volume);
         CompactSE.Request(mu3id);
         try
         {

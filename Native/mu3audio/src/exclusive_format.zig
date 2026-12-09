@@ -1,6 +1,7 @@
 const std = @import("std");
 const w32 = @import("win32");
 const pcm = @import("pcm.zig");
+const hooks = @import("wasapi_hooks.zig");
 
 const audio = w32.media.audio;
 const ole32 = w32.ole32;
@@ -166,17 +167,21 @@ pub fn initialize(client: *const audio.IAudioClient, choice: Choice, flags: u32,
     return hr;
 }
 
-pub fn shared() void {
+pub fn register() void {
+    hooks.format = .{ .shared = shared, .buffer = bufferFor, .convert = convert };
+}
+
+fn shared() void {
     active = null;
 }
 
-pub fn bufferFor(device_buffer: [*]u8) [*]u8 {
+fn bufferFor(device_buffer: [*]u8) [*]u8 {
     if (active == null) return device_buffer;
     real = device_buffer;
     return shadow.ptr;
 }
 
-pub fn convert(frames: u32) void {
+fn convert(frames: u32) void {
     const choice = if (active) |*c| c else return;
     const out = real orelse return;
     real = null;

@@ -10,7 +10,6 @@ const memory = w32.system.memory;
 const foundation = w32.foundation;
 const HRESULT = w32.zig.HRESULT;
 const Guid = w32.zig.Guid;
-const format = @import("exclusive_format.zig");
 
 pub const Client = audio.IAudioClient;
 pub const Render = audio.IAudioRenderClient;
@@ -76,6 +75,12 @@ pub const ExclusiveHooks = struct {
     notification_client: *const fn (client: ?*NotificationClient) ?*NotificationClient,
 };
 
+pub const FormatHooks = struct {
+    shared: *const fn () void,
+    buffer: *const fn (device_buffer: [*]u8) [*]u8,
+    convert: *const fn (frames: u32) void,
+};
+
 extern "ntdll" fn NtQueryInformationThread(
     thread: ?foundation.HANDLE,
     class: i32,
@@ -92,6 +97,7 @@ const RenderHooks = struct {
 
 pub var queue: ?QueueHooks = null;
 pub var exclusive: ?ExclusiveHooks = null;
+pub var format: ?FormatHooks = null;
 
 var installed: std.atomic.Value(bool) = .init(false);
 var install_status: i32 = ERR_OK;
@@ -200,7 +206,7 @@ fn opened(client: *const Client, is_exclusive: bool) void {
 }
 
 fn openShared(client: *const Client, open: Open) HRESULT {
-    format.shared();
+    if (format) |f| f.shared();
     const hr = if (queue) |q| q.open_shared(client, open) else initializeShared(client, open);
     if (!hr.failed) {
         opened(client, false);
@@ -236,7 +242,7 @@ fn hookedInitialize(
             .pass_through => {},
         }
     }
-    format.shared();
+    if (format) |f| f.shared();
     const hr = original_initialize.?(client, mode, flags, duration, periodicity, format_arg, session);
     if (!hr.failed) opened(client, true);
     return hr;
@@ -247,7 +253,7 @@ fn hookedGetBuffer(render: *const Render, frames: u32, data: ?*?*u8) callconv(.w
     if (hr.failed or !fromCri(@returnAddress())) return hr;
     const out = data orelse return hr;
     const device_buffer: [*]u8 = @ptrCast(out.* orelse return hr);
-    const buffer = format.bufferFor(device_buffer);
+    const buffer = if (format) |f| f.buffer(device_buffer) else device_buffer;
     out.* = @ptrCast(buffer);
     cri_data = buffer;
     return hr;
@@ -278,7 +284,7 @@ fn hookedRelease(render: *const Render, frames: u32, flags: u32) callconv(.winap
     if (exclusive) |e| {
         if (e.release(cri_data, frames, flags & silent_flag != 0, queuedFrames())) release_flags &= ~silent_flag;
     }
-    format.convert(frames);
+    if (format) |f| f.convert(frames);
     const hr = original_release(render, frames, release_flags);
     if (hr.failed) return hr;
     if (queue) |q| {

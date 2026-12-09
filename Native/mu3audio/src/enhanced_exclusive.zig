@@ -380,6 +380,7 @@ pub fn start() i32 {
     if (started.swap(true, .acq_rel)) return hooks.ERR_OK;
     const installed = hooks.install();
     if (installed != hooks.ERR_OK) return installed;
+    exclusive_format.register();
     hooks.exclusive = .{
         .open_exclusive = openExclusive,
         .shared_opened = sharedOpened,
