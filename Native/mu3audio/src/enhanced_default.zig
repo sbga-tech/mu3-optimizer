@@ -9,6 +9,7 @@ const ole32 = w32.ole32;
 const k32 = w32.kernel32;
 const foundation = w32.foundation;
 const threading = w32.system.threading;
+const console = w32.system.console;
 const HRESULT = w32.zig.HRESULT;
 const Guid = w32.zig.Guid;
 
@@ -135,6 +136,7 @@ pub fn engage(enumerator: *audio.IMMDeviceEnumerator, target: [*:0]const u16, ca
         engaged.store(false, .release);
         return fail;
     }
+    _ = k32.SetConsoleCtrlHandler(consoleEnding, 1);
     return .none;
 }
 
@@ -172,6 +174,14 @@ pub fn bail(event: Event) void {
 pub fn leave() void {
     bailed.store(true, .release);
     stopFollowing();
+}
+
+fn consoleEnding(kind: u32) callconv(.winapi) i32 {
+    switch (kind) {
+        console.CTRL_CLOSE_EVENT, console.CTRL_LOGOFF_EVENT, console.CTRL_SHUTDOWN_EVENT => leave(),
+        else => {},
+    }
+    return 0;
 }
 
 fn stopFollowing() void {

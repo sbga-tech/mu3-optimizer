@@ -83,10 +83,11 @@ const Queue = struct {
         if (q.worst_seconds) |old| std.heap.page_allocator.free(old);
         const worst_seconds = std.heap.page_allocator.alloc(u32, @intCast(buffer + 1)) catch null;
         if (worst_seconds) |w| @memset(w, 0);
+        const thread = k32.GetCurrentThreadId();
         q.* = .{
             .client = client,
-            .opener = k32.GetCurrentThreadId(),
-            .writer = if (q.writer == k32.GetCurrentThreadId()) 0 else q.writer,
+            .opener = if (thread == q.writer) q.opener else thread,
+            .writer = q.writer,
             .foreign = q.foreign,
             .buffer = buffer,
             .rate = rate,
