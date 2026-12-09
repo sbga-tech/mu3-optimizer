@@ -15,6 +15,7 @@ const Guid = w32.zig.Guid;
 const Policy = struct {
     const others_leave_ms = 1000;
     const others_poll_ms = 100;
+    const change_settle_ms = 100;
 };
 
 pub const max_text = 4096;
@@ -147,7 +148,7 @@ pub fn restore(enumerator: *audio.IMMDeviceEnumerator) void {
     }
 }
 
-pub fn restoreNow() void {
+fn restoreNow() void {
     if (!engaged.load(.acquire)) return;
     const init = ole32.CoInitializeEx(null, com.COINIT_MULTITHREADED);
     defer if (!init.failed) ole32.CoUninitialize();
@@ -165,6 +166,15 @@ pub fn isEngaged() bool {
 pub fn bail(event: Event) void {
     if (bailed.swap(true, .acq_rel)) return;
     last_event.store(@intFromEnum(event), .release);
+    stopFollowing();
+}
+
+pub fn leave() void {
+    bailed.store(true, .release);
+    stopFollowing();
+}
+
+fn stopFollowing() void {
     k32.AcquireSRWLockExclusive(&cri_device_lock);
     cri_device = target_id;
     k32.ReleaseSRWLockExclusive(&cri_device_lock);
@@ -365,6 +375,7 @@ fn work() void {
     const enumerator: *audio.IMMDeviceEnumerator = @ptrCast(@alignCast(raw));
     while (true) {
         _ = k32.WaitForSingleObject(wake, std.math.maxInt(u32));
+        while (k32.WaitForSingleObject(wake, Policy.change_settle_ms) == foundation.WAIT_OBJECT_0) {}
         if (!isEngaged()) continue;
         var id: [max_text:0]u16 = undefined;
         k32.AcquireSRWLockExclusive(&pending_lock);
@@ -377,9 +388,19 @@ fn work() void {
             bail(.target_lost);
             continue;
         }
-        if (id[0] == 0 or equal(&id, &cable_id) or equal(&id, &target_id)) continue;
+        if (id[0] == 0 or equal(&id, &cable_id)) continue;
+        if (equal(&id, &target_id)) {
+            keepCable(enumerator);
+            continue;
+        }
         choose(enumerator, &id);
     }
+}
+
+fn keepCable(enumerator: *audio.IMMDeviceEnumerator) void {
+    if (setRoles(enumerator, &cable_id, changed) == .none) return;
+    bail(.switch_failed);
+    requestReopen();
 }
 
 fn choose(enumerator: *audio.IMMDeviceEnumerator, id: [*:0]const u16) void {

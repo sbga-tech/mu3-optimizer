@@ -492,7 +492,7 @@ fn openExclusive(client: *const hooks.Client, open: hooks.Open) hooks.Outcome {
     };
     const hr = exclusive_format.initialize(client, chosen, open.flags, open.duration, open.periodicity, open.session, hooks.initializeExclusive);
     if (hr.failed) {
-        setStatus(.open_failed, hr);
+        if (first or now == .exclusive_only) setStatus(.open_failed, hr) else status_hr.store(code(hr), .release);
         bailOut();
         return .shared;
     }
@@ -515,7 +515,7 @@ fn invalidated(client: *const hooks.Client) void {
 }
 
 pub fn exit() void {
-    default.restoreNow();
+    default.leave();
 }
 
 fn stopCopy(hr: HRESULT) void {
@@ -557,10 +557,13 @@ fn write(data: ?[*]const u8, frames: u32, silent: bool, queued: ?u32) void {
     const wanted = outputsFor(frames, step);
     const fit = @min(wanted, c.buffer - padding);
     if (fit < wanted) _ = dropped.fetchAdd(wanted - fit, .monotonic);
-    var out: ?*u8 = null;
-    hr = c.render.GetBuffer(fit, &out);
-    if (hr.failed) return stopCopy(hr);
-    const dst: [*]u8 = if (out) |o| @ptrCast(o) else return stopCopy(hr);
+    var dst: ?[*]u8 = null;
+    if (fit > 0) {
+        var out: ?*u8 = null;
+        hr = c.render.GetBuffer(fit, &out);
+        if (hr.failed) return stopCopy(hr);
+        dst = if (out) |o| @ptrCast(o) else return stopCopy(hr);
+    }
     const source: ?[*]const u8 = if (silent) null else data;
     var produced: u32 = 0;
     for (0..frames) |i| {
@@ -573,15 +576,17 @@ fn write(data: ?[*]const u8, frames: u32, silent: bool, queued: ?u32) void {
                 const t: f32 = @floatCast(position);
                 const base = @as(usize, produced) * c.out.channels;
                 for (0..c.out.channels) |ch| {
-                    _ = pcm.write(c.out.kind, dst, base + ch, hermite(window[0][ch], window[1][ch], window[2][ch], window[3][ch], t));
+                    _ = pcm.write(c.out.kind, dst.?, base + ch, hermite(window[0][ch], window[1][ch], window[2][ch], window[3][ch], t));
                 }
             }
             produced += 1;
         }
         position -= 1;
     }
-    hr = c.render.ReleaseBuffer(fit, 0);
-    if (hr.failed) return stopCopy(hr);
+    if (fit > 0) {
+        hr = c.render.ReleaseBuffer(fit, 0);
+        if (hr.failed) return stopCopy(hr);
+    }
     const on_speakers = queued orelse return;
     const cable_per_game = @as(f64, @floatFromInt(c.out.rate)) / @as(f64, @floatFromInt(game.rate));
     const lead = @as(f64, @floatFromInt(padding + fit)) - @as(f64, @floatFromInt(on_speakers + frames)) * cable_per_game;

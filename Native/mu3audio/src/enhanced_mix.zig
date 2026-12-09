@@ -22,6 +22,7 @@ const Policy = struct {
     const activation_timeout_ms = 2000;
     const late_packets = 2;
     const max_ancestors = 16;
+    const game_paused_ms = 50;
 };
 
 const channels = 2;
@@ -146,6 +147,7 @@ var gain_db_x100: std.atomic.Value(i32) = .init(0);
 var muted: std.atomic.Value(bool) = .init(false);
 var largest_write: std.atomic.Value(u32) = .init(0);
 var window_write: u32 = 0;
+var last_add: i64 = 0;
 var silent_frames: std.atomic.Value(u32) = .init(0);
 var discarded_frames: std.atomic.Value(u32) = .init(0);
 var cut_frames: std.atomic.Value(u32) = .init(0);
@@ -512,6 +514,11 @@ fn othersPlaying(slot: *const Slot) bool {
 
 fn mixSlot(slot: *Slot, sum: []f32, frames: u32) bool {
     const goal = target(slot);
+    if (goal == 0) {
+        startAtGoal(slot, 0);
+        slot.consuming = false;
+        return false;
+    }
     if (!slot.consuming) {
         slot.consuming = true;
         slot.refilling = true;
@@ -568,6 +575,11 @@ pub fn add(data: ?[*]u8, frames: u32, format: pcm.Format, silent: bool) bool {
     const bytes = data orelse return false;
     if (frames > max_write) return false;
     window_write = @max(window_write, frames);
+    const t = now();
+    if (last_add != 0 and t - last_add > @divTrunc(qpc_per_second * Policy.game_paused_ms, ms_per_second)) {
+        for (&slots) |*slot| slot.resumed.store(true, .release);
+    }
+    last_add = t;
     const sum = sum_buffer[0 .. @as(usize, frames) * channels];
     @memset(sum, 0);
     var mixed = false;

@@ -237,7 +237,7 @@ internal static class EnhancedExclusive
         }
     }
 
-    private static string Changed(Event change)
+    private static string Changed(Event change, int result)
     {
         var target = Describe(Text.Target);
         switch (change)
@@ -253,7 +253,8 @@ internal static class EnhancedExclusive
             case Event.SwitchFailed:
                 return Setting + " stopped: Windows did not let the game change the default output, which is now " + target + ".";
             default:
-                return Setting + " stopped: " + target + " could not be opened again. Windows' default output is back on it.";
+                return Setting + " stopped: " + target + (result == DeviceInUse ? " is in use by another program " + Code(result) + "." : " could not be opened again.")
+                    + " Windows' default output is back on it.";
         }
     }
 
@@ -284,12 +285,12 @@ internal static class EnhancedExclusive
             if (state.TargetChanges != _changes)
             {
                 _changes = state.TargetChanges;
-                Debug.Log(LogPrefix + Changed(Event.TargetChanged));
+                Debug.Log(LogPrefix + Changed(Event.TargetChanged, state.Result));
             }
             if (!_stopped && state.Engaged == 0)
             {
                 _stopped = true;
-                Debug.LogWarning(LogPrefix + Changed(state.Event));
+                Debug.LogWarning(LogPrefix + Changed(state.Event, state.Result));
             }
             if (!_copyLost && !_stopped && state.Copying == 0)
             {
@@ -310,6 +311,7 @@ internal static class EnhancedExclusive
 
         private void OnApplicationQuit()
         {
+            _stopped = true;
             _exit();
         }
     }

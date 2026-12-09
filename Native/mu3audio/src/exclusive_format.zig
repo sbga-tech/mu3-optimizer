@@ -149,7 +149,11 @@ pub fn choose(device: *audio.IMMDevice, cri: pcm.Format, mask: u32, trial: Trial
 
 pub fn initialize(client: *const audio.IAudioClient, choice: Choice, flags: u32, duration: i64, periodicity: i64, session: ?*const w32.zig.Guid, original: anytype) HRESULT {
     const wave = pcm.waveWithMask(choice.device, choice.mask);
-    const hr = original(client, .EXCLUSIVE, flags, duration, periodicity, @ptrCast(&wave), session);
+    var hr = HRESULT.fromInt(0);
+    for (0..opens_with_preemption) |_| {
+        hr = original(client, .EXCLUSIVE, flags, duration, periodicity, @ptrCast(&wave), session);
+        if (@as(i32, @bitCast(hr)) != @as(i32, @bitCast(audio.AUDCLNT_E_DEVICE_IN_USE))) break;
+    }
     if (hr.failed) return hr;
     active = null;
     if (!choice.substituted()) return hr;
