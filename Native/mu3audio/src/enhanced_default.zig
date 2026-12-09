@@ -72,6 +72,8 @@ var pending_lost = false;
 var pending_lock: threading.RTL_SRWLOCK = .{ .Ptr = null };
 var wake: ?foundation.HANDLE = null;
 var worker_started = false;
+var cri_device: [max_text:0]u16 = .{0} ** max_text;
+var cri_device_lock: threading.RTL_SRWLOCK = .{ .Ptr = null };
 
 fn equal(a: [*:0]const u16, b: [*:0]const u16) bool {
     return std.mem.eql(u16, std.mem.span(a), std.mem.span(b));
@@ -163,7 +165,18 @@ pub fn isEngaged() bool {
 pub fn bail(event: Event) void {
     if (bailed.swap(true, .acq_rel)) return;
     last_event.store(@intFromEnum(event), .release);
+    k32.AcquireSRWLockExclusive(&cri_device_lock);
+    cri_device = target_id;
+    k32.ReleaseSRWLockExclusive(&cri_device_lock);
     restoreNow();
+}
+
+fn movesCri(role: audio.ERole, device: [*:0]const u16) bool {
+    k32.AcquireSRWLockExclusive(&cri_device_lock);
+    defer k32.ReleaseSRWLockExclusive(&cri_device_lock);
+    if (equal(device, &cri_device)) return false;
+    if (role == .eMultimedia) _ = copyId(&cri_device, device);
+    return true;
 }
 
 pub fn targetId() [*:0]const u16 {
@@ -295,6 +308,9 @@ fn onDefault(_: *const audio.IMMNotificationClient, flow: audio.EDataFlow, role:
             if (id) |device| signal(device, false);
         }
         if (flow == .eRender) return HRESULT.fromInt(0);
+    }
+    if (flow == .eRender and bailed.load(.acquire)) {
+        if (id) |device| if (!movesCri(role, device)) return HRESULT.fromInt(0);
     }
     const c = cri_client orelse return HRESULT.fromInt(0);
     return c.vtable.OnDefaultDeviceChanged(c, flow, role, id);
