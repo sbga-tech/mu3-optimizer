@@ -517,7 +517,7 @@ fn openExclusive(client: *const hooks.Client, open: hooks.Open) hooks.Outcome {
     choice = chosen;
     copyId(&choice_on, currentTarget());
     if (first) setStatus(if (alone) .exclusive_only else .engaged, HRESULT.fromInt(0));
-    return .{ .opened = hr };
+    return .{ .opened = .{ .result = hr, .stride = pcm.blockBytes(chosen.device) } };
 }
 
 fn bailOut() void {

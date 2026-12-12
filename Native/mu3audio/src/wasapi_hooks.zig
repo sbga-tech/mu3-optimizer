@@ -55,13 +55,13 @@ pub const Open = struct {
 pub const QueueHooks = struct {
     exclusive_requested: *const fn () void,
     open_shared: *const fn (client: *const Client, open: Open) HRESULT,
-    opened: *const fn (client: *const Client, exclusive: bool, rate: u32) void,
+    opened: *const fn (client: *const Client, exclusive: bool, rate: u32, stride: u32) void,
     padding: *const fn (client: *const Client, real: u32) u32,
     released: *const fn (client: *const Client, frames: u32, padding_after: ?u32) void,
 };
 
 pub const Outcome = union(enum) {
-    opened: HRESULT,
+    opened: struct { result: HRESULT, stride: u32 },
     shared,
     pass_through,
 };
@@ -147,6 +147,25 @@ pub fn isExclusive(client: *const Client) bool {
     return exclusive_client.load(.acquire) == @intFromPtr(client);
 }
 
+const ks = w32.media.kernel_streaming;
+
+pub fn transferPosition(client: *const Client) ?ks.KSAUDIO_POSITIONEX {
+    var raw: ?*anyopaque = null;
+    if (client.GetService(ks.IID_IKsControl, @ptrCast(&raw)).failed) return null;
+    const control: *const ks.IKsControl = @ptrCast(@alignCast(raw orelse return null));
+    defer _ = control.IUnknown.Release();
+    var property: ks.KSIDENTIFIER = .{ .Anonymous = .{ .Anonymous = .{
+        .Set = Guid.initString("45ffaaa0-6e1b-11d0-bcf2-444553540000"),
+        .Id = @intFromEnum(ks.KSPROPERTY_AUDIO_POSITIONEX),
+        .Flags = ks.KSPROPERTY_TYPE_GET,
+    } } };
+    var value = std.mem.zeroes(ks.KSAUDIO_POSITIONEX);
+    var bytes: u32 = 0;
+    const result = control.KsProperty(&property, @sizeOf(ks.KSIDENTIFIER), &value, @sizeOf(ks.KSAUDIO_POSITIONEX), &bytes);
+    if (result.failed or bytes != @sizeOf(ks.KSAUDIO_POSITIONEX)) return null;
+    return value;
+}
+
 pub fn bufferFrames(client: *const Client, frames: *u32) HRESULT {
     return original_buffer_size.?(client, frames);
 }
@@ -197,18 +216,18 @@ fn originals(render: *const Render) RenderHooks {
     unreachable;
 }
 
-fn opened(client: *const Client, is_exclusive: bool, wave: ?*const audio.WAVEFORMATEX) void {
+fn opened(client: *const Client, is_exclusive: bool, wave: ?*const audio.WAVEFORMATEX, stride: u32) void {
     exclusive_client.store(if (is_exclusive) @intFromPtr(client) else 0, .release);
     stream = client;
     hookRender(client);
-    if (queue) |q| q.opened(client, is_exclusive, if (wave) |f| f.nSamplesPerSec else 0);
+    if (queue) |q| q.opened(client, is_exclusive, if (wave) |f| f.nSamplesPerSec else 0, stride);
 }
 
 fn openShared(client: *const Client, open: Open) HRESULT {
     if (format) |f| f.shared();
     const hr = if (queue) |q| q.open_shared(client, open) else initializeShared(client, open);
     if (!hr.failed) {
-        opened(client, false, open.format);
+        opened(client, false, open.format, 0);
         if (exclusive) |e| e.shared_opened();
     }
     return hr;
@@ -229,9 +248,9 @@ fn hookedInitialize(
     if (queue) |q| q.exclusive_requested();
     if (exclusive) |e| {
         switch (e.open_exclusive(client, open)) {
-            .opened => |hr| {
-                if (!hr.failed) opened(client, true, format_arg);
-                return hr;
+            .opened => |stream_info| {
+                if (!stream_info.result.failed) opened(client, true, format_arg, stream_info.stride);
+                return stream_info.result;
             },
             .shared => {
                 var shared = open;
@@ -243,7 +262,7 @@ fn hookedInitialize(
     }
     if (format) |f| f.shared();
     const hr = original_initialize.?(client, mode, flags, duration, periodicity, format_arg, session);
-    if (!hr.failed) opened(client, true, format_arg);
+    if (!hr.failed) opened(client, true, format_arg, if (format_arg) |f| f.nBlockAlign else 0);
     return hr;
 }
 

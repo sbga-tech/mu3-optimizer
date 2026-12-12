@@ -4,6 +4,7 @@ const w32 = @import("win32");
 const burst = @import("audio_burst.zig");
 const audio_period = @import("audio_period.zig");
 const hooks = @import("wasapi_hooks.zig");
+const timing = @import("audio_timing.zig");
 
 const audio = w32.media.audio;
 const ole32 = w32.ole32;
@@ -26,13 +27,10 @@ pub const STATUS_READY: u32 = 2;
 
 const Policy = struct {
     const dropouts_per_hour = 1;
-    const stall_periods = 2;
 };
 
 const seconds_per_hour = 3600;
 const fallback_rate = 48000;
-const step_fraction = 256;
-const step_samples = 64;
 const ms_per_second = 1000;
 const hundred_ns_per_second = 10_000_000;
 
@@ -73,9 +71,8 @@ var queue: Queue = .{};
 var stall_pending: std.atomic.Value(bool) = .init(false);
 var pending_stream: ?*const Client = null;
 var pending_rate: u32 = 0;
+var pending_stride: u32 = 0;
 
-/// Engine pulls are inferred from drops in the real padding between CRI's own reads and writes.
-/// A drop that is not a whole number of engine periods is a short pull: the engine got less than a period.
 const Queue = struct {
     client: ?*const Client = null,
     writer: u32 = 0,
@@ -95,15 +92,13 @@ const Queue = struct {
     second_worst: ?i32 = null,
     chart_seconds: u32 = 0,
     worst_seconds: ?[]u32 = null,
-    step: i32 = 0,
-    samples: [step_samples]i32 = undefined,
-    sampled: usize = 0,
+    observation: timing.Observation = .{},
+    transfers: timing.Transfers = .{},
+    next_probe: i64 = 0,
+    stride: u32 = 0,
     block: i32 = 0,
-    smooth: bool = false,
-    last_real: i32 = -1,
-    last_change: i64 = 0,
+    recovery: timing.Recovery = .{},
     stalls: u32 = 0,
-    floor: i32 = 0,
     batch_until: i64 = 0,
 
     fn reset(q: *Queue, client: *const Client, buffer: i32, rate: i32, period: i32, period_hr: i32, block: i32) void {
@@ -123,50 +118,35 @@ const Queue = struct {
             .cap = buffer,
             .chart = q.chart,
             .worst_seconds = worst_seconds,
+            .observation = timing.Observation.engine(period),
             .block = block,
-            .stalls = q.stalls,
         };
         if (q.chart and q.ready()) q.cap = q.chartQueue(null);
     }
 
     fn learnStep(q: *Queue, drop: i32) void {
-        q.samples[q.sampled] = drop;
-        q.sampled += 1;
-        if (q.sampled < step_samples) return;
-        q.sampled = 0;
         if (q.worst_seconds == null) return;
-        std.mem.sort(i32, &q.samples, {}, std.sort.asc(i32));
-        const majority = step_samples / 2 + 1;
-        if (q.samples[majority - 1] < q.stepFrames()) {
-            if (q.block <= 0) return;
-            q.smooth = true;
-            q.step = q.block * step_fraction;
-        } else {
-            const middle = q.samples[step_samples / 2];
-            const low = middle - 1;
-            const high = middle + 1;
-            var sum: i64 = 0;
-            var count: i64 = 0;
-            for (q.samples) |sample| {
-                if (sample < low or sample > high) continue;
-                sum += sample;
-                count += 1;
-            }
-            if (count < majority) return;
-            q.step = @intCast(@divTrunc(sum * step_fraction, count));
-        }
-        q.period = std.math.divCeil(i32, q.step, step_fraction) catch unreachable;
+        q.observation.observe(drop, q.stepFrames(), q.block);
+        q.period = q.observation.period;
         if (q.chart and q.ready()) q.cap = q.chartQueue(null);
     }
 
-    fn spareOf(q: *const Queue, drop: i32, clean_spare: i32) i32 {
-        if (q.step == 0) {
-            const rest = @mod(drop, q.period);
-            return if (rest == 0) clean_spare else rest - q.period;
-        }
-        const scaled = drop * step_fraction;
-        const rest = scaled - @divTrunc(scaled + step_fraction, q.step) * q.step;
-        return if (@abs(rest) <= step_fraction) clean_spare else @divFloor(rest - q.step, step_fraction);
+    fn policy(q: *const Queue) timing.Policy {
+        return .{ .buffer = q.buffer, .period = q.period, .server = q.stepFrames(), .exclusive = q.exclusive(), .transfer = q.transfers.quantum };
+    }
+
+    fn periodTicks(q: *const Queue) i64 {
+        return @divTrunc(@as(i64, q.period) * qpc_per_second, q.rate);
+    }
+
+    fn observeTransfers(q: *Queue, client: *const Client, at: i64) void {
+        if (q.chart or q.stride == 0 or q.transfers.finished() or at < q.next_probe) return;
+        q.next_probe = at + @divTrunc(qpc_per_second, steps_per_second);
+        const position = hooks.transferPosition(client) orelse return q.transfers.reject();
+        const end = now();
+        if (position.TimerFrequency.QuadPart != qpc_per_second or position.TimeStamp1.QuadPart < at or
+            position.TimeStamp2.QuadPart < position.TimeStamp1.QuadPart or position.TimeStamp2.QuadPart > end or end >= q.next_probe) return q.transfers.reject();
+        q.transfers.observe(position.Position.PlayOffset, position.Position.WriteOffset, position.TimeStamp2.QuadPart, q.periodTicks(), q.stride, q.buffer);
     }
 
     fn ready(q: *const Queue) bool {
@@ -182,9 +162,8 @@ const Queue = struct {
     }
 
     fn ruleQueue(q: *const Queue, pending: ?i32) i32 {
-        const copied_ahead = if (q.exclusive()) q.period else 0;
         const covered: i32 = @intCast(coveredLevel(q.worst_seconds.?, allowedDropouts(q.chart_seconds), if (pending) |p| @intCast(p) else null));
-        return @min(copied_ahead + q.period + @max(covered, q.stepFrames()), q.buffer);
+        return q.policy().target(covered);
     }
 
     fn chartQueue(q: *const Queue, pending: ?i32) i32 {
@@ -193,29 +172,19 @@ const Queue = struct {
             @min(std.math.divCeil(i64, @as(i64, exclusive_ms) * q.rate, ms_per_second) catch unreachable, q.buffer)
         else
             q.ruleQueue(pending);
-        return @intCast(@max(asked, q.floor));
-    }
-
-    fn stallTicks(q: *const Queue) i64 {
-        return @divTrunc(Policy.stall_periods * q.period * qpc_per_second, q.rate);
+        return @intCast(@max(asked, q.recovery.floor));
     }
 
     fn guardStall(q: *Queue, real: i32, at: i64) void {
         if (!q.chart or !q.ready() or !q.exclusive() or real < q.cap or q.cap >= q.buffer) {
-            q.last_real = -1;
+            q.recovery.last_level = -1;
             return;
         }
-        if (real != q.last_real) {
-            q.last_real = real;
-            q.last_change = at;
-            return;
-        }
-        if (at - q.last_change <= q.stallTicks()) return;
-        q.cap = @min(real + q.period + q.stepFrames(), q.buffer);
-        q.floor = q.cap;
+        if (!q.recovery.stalled(real, at, q.periodTicks())) return;
+        q.cap = q.recovery.recover(q.cap, real, q.ruleQueue(q.second_worst), q.buffer);
+        q.filled = false;
         q.stalls += 1;
         stall_pending.store(true, .release);
-        q.last_change = at;
     }
 
     fn clampShortfall(q: *const Queue, shortfall: i32) i32 {
@@ -244,9 +213,9 @@ const Queue = struct {
     }
 
     fn setChart(q: *Queue, playing: bool) void {
-        if (playing == q.chart) return;
+        if (q.chart == playing) return;
+        q.recovery.begin();
         q.chart = playing;
-        q.last_real = -1;
         q.batch_until = 0;
         stall_pending.store(false, .release);
         if (!q.ready()) return;
@@ -264,19 +233,21 @@ const Queue = struct {
 
     fn pulled(q: *Queue, drop: i32, clean_spare: i32) void {
         if (q.period == 0 and q.exclusive()) return q.learnStep(drop);
-        if (q.smooth) return;
         if (!q.chart or !q.ready()) return;
-        const spare = q.spareOf(drop, clean_spare);
+        const spare = q.observation.spare(drop, clean_spare);
         if (burst.driving()) {
             if (spare < 0) burst.shortPull();
             return;
         }
-        if (!q.filled and spare >= 0) return;
-        const reserve = if (q.exclusive()) 2 * q.period else q.period;
-        const shortfall = q.clampShortfall(q.cap - reserve - spare);
+        if (!q.filled and spare > 0) return;
+        const continuous = q.observation.kind == .smooth or q.observation.kind == .irregular;
+        const shortfall = q.clampShortfall(if (continuous) q.cap - spare else q.cap - q.period - spare);
         q.second_worst = @max(q.second_worst orelse 0, shortfall);
-        if (spare >= 0) return;
-        const wanted = q.chartQueue(q.second_worst.?);
+        if (spare > 0 or (!continuous and spare == 0)) {
+            if (q.exclusive() and spare > 0) q.recovery.advanced(q.cap, drop, q.buffer);
+            return;
+        }
+        const wanted = if (q.exclusive()) q.recovery.recover(q.cap, 0, q.ruleQueue(q.second_worst), q.buffer) else q.chartQueue(q.second_worst.?);
         if (wanted > q.cap) {
             q.cap = wanted;
             q.filled = false;
@@ -308,7 +279,7 @@ const Queue = struct {
     }
 
     fn deferTinyWrite(q: *const Queue, real: i32, at: i64) bool {
-        if (!q.smooth or at >= q.batch_until or real < 2 * q.period) return false;
+        if (q.observation.kind != .smooth or at >= q.batch_until or real < q.policy().reserve()) return false;
         const room = q.cap - real;
         return room > 0 and room < q.stepFrames();
     }
@@ -353,7 +324,7 @@ fn enginePeriod(client: *const Client, period: *i32) HRESULT {
     var frames: u32 = 0;
     const read = client3.GetCurrentSharedModeEnginePeriod(&format, &frames);
     if (format) |f| ole32.CoTaskMemFree(f);
-    if (!read.failed) period.* = @intCast(frames);
+    if (!read.failed and frames <= std.math.maxInt(i32)) period.* = @intCast(frames);
     return read;
 }
 
@@ -361,27 +332,37 @@ fn devicePeriod(client: *const Client, rate: i32, block: *i32) HRESULT {
     var default: i64 = 0;
     var minimum: i64 = 0;
     const read = client.GetDevicePeriod(&default, &minimum);
-    if (!read.failed) block.* = @intCast(std.math.divCeil(i64, default * rate, hundred_ns_per_second) catch unreachable);
+    if (!read.failed and default > 0 and default <= @divTrunc(@as(i64, std.math.maxInt(i64)), rate)) {
+        const frames = std.math.divCeil(i64, default * rate, hundred_ns_per_second) catch return read;
+        if (frames <= std.math.maxInt(i32)) block.* = @intCast(frames);
+    }
     return read;
 }
 
 fn adopt(client: *const Client, stream_rate: u32) void {
     var buffer: u32 = 0;
-    _ = hooks.bufferFrames(client, &buffer);
-    var rate: i32 = fallback_rate;
+    const size_hr = hooks.bufferFrames(client, &buffer);
+    var rate: i32 = 0;
     if (stream_rate != 0) {
-        rate = @intCast(stream_rate);
+        rate = std.math.cast(i32, stream_rate) orelse 0;
     } else {
         var mix: ?*audio.WAVEFORMATEX = null;
-        if (!client.GetMixFormat(&mix).failed) {
-            rate = @intCast(mix.?.nSamplesPerSec);
+        if (!client.GetMixFormat(&mix).failed and mix != null) {
+            rate = std.math.cast(i32, mix.?.nSamplesPerSec) orelse 0;
             ole32.CoTaskMemFree(mix);
         }
+    }
+    if (size_hr.failed or buffer == 0 or buffer >= std.math.maxInt(i32) or rate <= 0) {
+        queue.reset(client, 0, fallback_rate, 0, @bitCast(if (size_hr.failed) size_hr else foundation.E_FAIL), 0);
+        burst.resetStream(0, fallback_rate);
+        return;
     }
     var period: i32 = 0;
     var block: i32 = 0;
     const period_hr = if (hooks.isExclusive(client)) devicePeriod(client, rate, &block) else enginePeriod(client, &period);
+    if (period > buffer) period = 0;
     queue.reset(client, @intCast(buffer), rate, period, @bitCast(period_hr), block);
+    burst.resetStream(period, rate);
 }
 
 fn exclusiveRequested() void {
@@ -401,17 +382,19 @@ fn openShared(client: *const Client, open: hooks.Open) HRESULT {
     return hr;
 }
 
-fn opened(client: *const Client, is_exclusive: bool, rate: u32) void {
+fn opened(client: *const Client, is_exclusive: bool, rate: u32, stride: u32) void {
     if (is_exclusive) burst.streamNotEventDriven();
     hooks.lock();
     defer hooks.unlock();
     pending_stream = client;
+    pending_stride = stride;
     pending_rate = if (is_exclusive) rate else 0;
 }
 
 fn padding(client: *const Client, real: u32) u32 {
     if (pending_stream == client) {
         adopt(client, pending_rate);
+        queue.stride = pending_stride;
         pending_stream = null;
     } else if (queue.client != client) {
         adopt(client, 0);
@@ -440,7 +423,11 @@ fn released(client: *const Client, frames: u32, padding_after: ?u32) void {
         return;
     }
     if (!queue.known) return;
-    if (queue.smooth and frames > 0) queue.batch_until = now() + @divTrunc(qpc_per_second, steps_per_second);
+    if (queue.period > 0 and frames > 0 and queue.exclusive()) {
+        const at = now();
+        if (queue.observation.kind == .smooth) queue.batch_until = at + @divTrunc(qpc_per_second, steps_per_second);
+        queue.observeTransfers(client, at);
+    }
     const real = padding_after orelse return;
     queue.observeWrite(@intCast(frames), @intCast(real));
     burst.observeLevel(@intCast(real));
@@ -475,8 +462,9 @@ pub fn chart(playing: bool, out: *State) void {
         const ready = queue.ready();
         const period = queue.period;
         const rate = queue.rate;
+        const buffer = queue.buffer;
         hooks.unlock();
-        reason = if (ready) burst.engage(period, rate, steps_per_second) else .queue_not_ready;
+        reason = if (ready) burst.engage(period, rate, steps_per_second, buffer) else .queue_not_ready;
     } else {
         reason = burst.currentReason();
         burst.disengage();
@@ -496,7 +484,7 @@ pub fn chart(playing: bool, out: *State) void {
         .burst = @intFromEnum(reason),
         .lead_us = burst.leadUs(),
         .rule = if (q.ready()) @intCast(q.ruleQueue(null)) else 0,
-        .smooth = @intFromBool(q.smooth),
+        .smooth = @intFromBool(q.observation.kind == .smooth or q.observation.kind == .irregular),
         .stalls = q.stalls,
     };
     if (!playing) q.setChart(false);

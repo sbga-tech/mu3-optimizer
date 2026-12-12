@@ -39,17 +39,14 @@ const us_per_second = 1_000_000;
 const hundred_ns_per_second = 10_000_000;
 const percent = 100;
 const signal_lock_count = 32;
-const signal_silence_ms = 50;
-const ms_per_second = 1000;
+const missed_signal_periods = 2;
 const period_tolerance_divisor = 4;
 const period_smoothing = 16;
 const grid_tracking = 32;
 const timer_all_access = 0x1F0003;
 const max_path = 1024;
 const late_period_divisor = 2;
-const default_engine_period_us = 10_000;
-const lead_step_us = 10;
-const lead_steps = default_engine_period_us / late_period_divisor / lead_step_us;
+const lead_bins = 512;
 
 const Server = extern struct {
     process: ?*const fn (?*anyopaque) callconv(.c) i32,
@@ -61,12 +58,12 @@ const Server = extern struct {
 const Phase = enum { between, take, burst };
 
 const Worst = struct {
-    seconds: [lead_steps + 1]u32 = @splat(0),
+    seconds: [lead_bins + 2]u32 = @splat(0),
     pending: ?usize = null,
 
     fn note(w: *Worst, ticks: i64) void {
-        const us = @max(0, qpcToUs(ticks));
-        const step: usize = @intCast(@min(lead_steps, @divTrunc(us + lead_step_us - 1, lead_step_us)));
+        const limit = @max(1, leadLimit());
+        const step: usize = if (ticks > limit) lead_bins + 1 else @intCast(@divTrunc(@max(0, ticks) * lead_bins + limit - 1, limit));
         w.pending = @max(w.pending orelse 0, step);
     }
 
@@ -76,7 +73,8 @@ const Worst = struct {
     }
 
     fn covered(w: *const Worst, allowed: u64) i64 {
-        return @intCast(queue.coveredLevel(&w.seconds, allowed, w.pending) * lead_step_us);
+        const bin: i64 = @intCast(queue.coveredLevel(&w.seconds, allowed, w.pending));
+        return @divTrunc(bin * leadLimit() + lead_bins - 1, lead_bins);
     }
 };
 
@@ -116,6 +114,9 @@ var signals: std.atomic.Value(u32) = .init(0);
 var last_signal: std.atomic.Value(i64) = .init(0);
 var grid: std.atomic.Value(i64) = .init(0);
 var period_qpc: std.atomic.Value(i64) = .init(0);
+var expected_period: std.atomic.Value(i64) = .init(0);
+var generation: std.atomic.Value(u32) = .init(0);
+var driving_generation: u32 = 0;
 
 var engaged: std.atomic.Value(bool) = .init(false);
 var current: std.atomic.Value(u32) = .init(@intFromEnum(Reason.not_started));
@@ -127,6 +128,8 @@ var lead_now: std.atomic.Value(i64) = .init(0);
 var stats_lock: threading.RTL_SRWLOCK = .{ .Ptr = null };
 var lateness: Worst = .{};
 var duration: Worst = .{};
+var prediction_error: Worst = .{};
+var prior_chart = false;
 var chart_seconds: u64 = 0;
 var second: i64 = 0;
 var chart: Summary = .{};
@@ -155,10 +158,6 @@ fn now() i64 {
     var v: foundation.LARGE_INTEGER = .{ .QuadPart = 0 };
     _ = k32.QueryPerformanceCounter(&v);
     return v.QuadPart;
-}
-
-fn usToQpc(us: i64) i64 {
-    return @divTrunc(us * qpc_per_second, us_per_second);
 }
 
 fn qpcToUs(ticks: i64) i64 {
@@ -190,32 +189,50 @@ pub fn streamNotEventDriven() void {
     stream_reason.store(@intFromEnum(Reason.stream_not_event_driven), .release);
 }
 
+pub fn resetStream(period: i32, rate: i32) void {
+    k32.AcquireSRWLockExclusive(&stats_lock);
+    defer k32.ReleaseSRWLockExclusive(&stats_lock);
+    engaged.store(false, .release);
+    in_chart.store(false, .release);
+    room_open.store(false, .release);
+    current.store(@intFromEnum(Reason.queue_not_ready), .release);
+    if (sticky_reason.load(.acquire) == @intFromEnum(Reason.late)) sticky_reason.store(@intFromEnum(Reason.driving), .release);
+    signals.store(0, .release);
+    last_signal.store(0, .release);
+    const nominal = @divTrunc(@as(i64, period) * qpc_per_second, rate);
+    expected_period.store(nominal, .release);
+    period_qpc.store(nominal, .release);
+    lateness = .{};
+    duration = .{};
+    prediction_error = .{};
+    second = 0;
+    chart_seconds = 0;
+    prior_chart = false;
+    _ = generation.fetchAdd(1, .release);
+}
+
 fn watchSignal() void {
     _ = k32.SetThreadPriority(k32.GetCurrentThread(), threading.THREAD_PRIORITY_TIME_CRITICAL);
-    var previous: i64 = 0;
-    var predicted: i64 = 0;
-    var period: i64 = 0;
     while (true) {
         if (k32.WaitForSingleObject(signal, std.math.maxInt(u32)) != foundation.WAIT_OBJECT_0) continue;
         const t = now();
-        if (previous != 0) {
-            const interval = t - previous;
-            if (period == 0) {
-                period = interval;
-            } else if (@abs(interval - period) < @divTrunc(period, period_tolerance_divisor)) {
-                period += @divTrunc(interval - period, period_smoothing);
-            }
-        }
-        previous = t;
-        if (period == 0) {
-            predicted = t;
+        k32.AcquireSRWLockExclusive(&stats_lock);
+        defer k32.ReleaseSRWLockExclusive(&stats_lock);
+        const nominal = expected_period.load(.acquire);
+        if (nominal == 0) continue;
+        const previous = last_signal.load(.acquire);
+        const interval = t - previous;
+        if (previous == 0 or @abs(interval - nominal) >= @divTrunc(nominal, period_tolerance_divisor)) {
+            signals.store(0, .release);
+            period_qpc.store(nominal, .release);
+            grid.store(t, .release);
         } else {
-            var p = predicted + period;
-            while (t - p > @divTrunc(period, 2)) p += period;
-            predicted = if (t < p) t else p + @divTrunc(t - p, grid_tracking);
-            period_qpc.store(period, .release);
+            const period = period_qpc.load(.acquire);
+            const predicted = grid.load(.acquire) + period;
+            if (engaged.load(.acquire)) prediction_error.note(predicted - t);
+            grid.store(if (t < predicted) t else predicted + @divTrunc(t - predicted, grid_tracking), .release);
+            period_qpc.store(period + @divTrunc(interval - period, period_smoothing), .release);
         }
-        grid.store(predicted, .release);
         last_signal.store(t, .release);
         _ = signals.fetchAdd(1, .acq_rel);
     }
@@ -257,7 +274,7 @@ fn install() Reason {
 
 fn locked(at: i64) bool {
     return signals.load(.acquire) >= signal_lock_count and period_qpc.load(.acquire) != 0 and
-        at - last_signal.load(.acquire) < @divTrunc(qpc_per_second * signal_silence_ms, ms_per_second);
+        at - last_signal.load(.acquire) < expected_period.load(.acquire) * missed_signal_periods;
 }
 
 pub fn renderFrames(rate: i32, steps: i32) i32 {
@@ -265,7 +282,11 @@ pub fn renderFrames(rate: i32, steps: i32) i32 {
     return (raw + cri.render_align - 1) & -@as(i32, cri.render_align);
 }
 
-pub fn engage(period: i32, rate: i32, steps: i32) Reason {
+pub fn engage(period: i32, rate: i32, steps: i32, buffer: i32) Reason {
+    if (period <= 0 or @as(i64, period) + @max(Policy.spare_frames, @divTrunc(rate + steps - 1, steps)) > buffer) {
+        current.store(@intFromEnum(Reason.queue_not_ready), .release);
+        return .queue_not_ready;
+    }
     target = period + Policy.spare_frames;
     reserve = period + @divTrunc(rate + steps - 1, steps);
     burst_pass_limit = @intCast(std.math.divCeil(i32, target, renderFrames(rate, steps)) catch 1);
@@ -279,7 +300,7 @@ pub fn engage(period: i32, rate: i32, steps: i32) Reason {
     last = .{};
     cut = null;
     in_chart.store(true, .release);
-    const result = start();
+    const result = if (lead_now.load(.acquire) > leadLimit()) Reason.late else start();
     current.store(@intFromEnum(result), .release);
     return result;
 }
@@ -309,6 +330,7 @@ pub fn disengage() void {
     k32.AcquireSRWLockExclusive(&stats_lock);
     defer k32.ReleaseSRWLockExclusive(&stats_lock);
     if (second != 0) closeSecond();
+    prior_chart = chart_seconds > 0 and chart.short_pulls == 0 and currentReason() == .driving;
     second = 0;
 }
 
@@ -369,16 +391,16 @@ pub fn shortPull() void {
 
 fn measuredLead() i64 {
     const allowed = queue.allowedDropouts(chart_seconds);
-    return usToQpc(lateness.covered(allowed) + duration.covered(allowed));
+    return lateness.covered(allowed) + duration.covered(allowed) + prediction_error.covered(allowed);
 }
 
 fn leadLimit() i64 {
-    return @divTrunc(period_qpc.load(.acquire), late_period_divisor);
+    return @divTrunc(expected_period.load(.acquire), late_period_divisor);
 }
 
 fn chartStartLead() i64 {
     const measured = measuredLead();
-    return if (queue.allowedDropouts(chart_seconds) == 0) @max(measured, leadLimit()) else measured;
+    return if (prior_chart) @max(measured, @min(step_qpc, leadLimit())) else leadLimit();
 }
 
 fn raise() void {
@@ -393,6 +415,7 @@ fn raise() void {
 fn closeSecond() void {
     lateness.close();
     duration.close();
+    prediction_error.close();
     chart_seconds += 1;
 }
 
@@ -486,6 +509,14 @@ fn handBack(at: i64) bool {
 
 fn driveWait(arg: ?*anyopaque) callconv(.c) void {
     const at = now();
+    const stream = generation.load(.acquire);
+    if (stream != driving_generation) {
+        driving_generation = stream;
+        was_engaged = false;
+        leaving_since = null;
+        phase = .between;
+        pull = 0;
+    }
     if (engaged.load(.acquire) and !locked(at)) drop(.no_engine_signal, false);
     if (!engaged.load(.acquire)) {
         if (handBack(at)) {
@@ -497,10 +528,18 @@ fn driveWait(arg: ?*anyopaque) callconv(.c) void {
             return;
         }
         k32.AcquireSRWLockExclusive(&stats_lock);
-        lead_now.store(@max(lead_now.load(.acquire), chartStartLead()), .release);
+        const lead = @max(lead_now.load(.acquire), chartStartLead());
+        const can_resume = in_chart.load(.acquire) and locked(at) and lead <= leadLimit();
+        if (can_resume) {
+            lead_now.store(lead, .release);
+            current.store(@intFromEnum(Reason.driving), .release);
+            engaged.store(true, .release);
+        }
         k32.ReleaseSRWLockExclusive(&stats_lock);
-        current.store(@intFromEnum(Reason.driving), .release);
-        engaged.store(true, .release);
+        if (!can_resume) {
+            original_wait.?(arg);
+            return;
+        }
     }
     was_engaged = true;
     switch (phase) {
@@ -531,6 +570,10 @@ fn driveWait(arg: ?*anyopaque) callconv(.c) void {
         .between => {},
     }
     const period = period_qpc.load(.acquire);
+    if (period <= 0) {
+        original_wait.?(arg);
+        return;
+    }
     const lead = lead_now.load(.acquire);
     if (pull == 0) pull = nextPull(at, lead, period);
     due = pull - lead;
