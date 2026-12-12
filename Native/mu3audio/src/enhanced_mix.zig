@@ -69,6 +69,9 @@ const Slot = struct {
     taken_at_wake: u64 = 0,
     last_wake: i64 = 0,
     largest_between: std.atomic.Value(u32) = .init(0),
+    window_started: i64 = 0,
+    previous_span: u32 = 0,
+    current_span: u32 = 0,
     step_bits: std.atomic.Value(u64) = .init(@bitCast(@as(f64, 1))),
     level_sum: std.atomic.Value(u64) = .init(0),
     level_count: std.atomic.Value(u32) = .init(0),
@@ -146,7 +149,7 @@ var gain_bits: std.atomic.Value(u32) = .init(@bitCast(@as(f32, 1)));
 var gain_db_x100: std.atomic.Value(i32) = .init(0);
 var muted: std.atomic.Value(bool) = .init(false);
 var largest_write: std.atomic.Value(u32) = .init(0);
-var window_write: u32 = 0;
+var window_write: std.atomic.Value(u32) = .init(0);
 var last_add: i64 = 0;
 var silent_frames: std.atomic.Value(u32) = .init(0);
 var discarded_frames: std.atomic.Value(u32) = .init(0);
@@ -240,6 +243,9 @@ fn cableRate(device: *audio.IMMDevice) ?u32 {
 
 pub fn start(cable_id: [*:0]const u16, format: pcm.Format, speakers: *audio.IMMDevice) HRESULT {
     game = format;
+    largest_write.store(0, .release);
+    window_write.store(0, .release);
+    last_add = 0;
     for (&slots) |*slot| slot.* = .{};
     slots_ready = true;
     const span = std.mem.span(cable_id);
@@ -445,11 +451,19 @@ fn drain(slot: *Slot, capture: *audio.IAudioCaptureClient) bool {
 fn noteWake(slot: *Slot) void {
     const t = now();
     const taken = slot.taken.load(.acquire);
+    const window_ticks = qpc_per_second * @as(i64, @intFromFloat(exclusive.settle_seconds));
+    const elapsed = t - slot.window_started;
+    if (elapsed >= window_ticks) {
+        slot.previous_span = if (elapsed < 2 * window_ticks) slot.current_span else 0;
+        slot.current_span = 0;
+        slot.window_started = t;
+    }
     if (slot.last_wake != 0 and t - slot.last_wake < lateAfter(slot)) {
-        _ = slot.largest_between.fetchMax(@intCast(taken - slot.taken_at_wake), .monotonic);
+        slot.current_span = @max(slot.current_span, @as(u32, @intCast(taken - slot.taken_at_wake)));
     } else {
         slot.resumed.store(true, .release);
     }
+    slot.largest_between.store(@max(slot.current_span, slot.previous_span), .release);
     slot.last_wake = t;
     slot.taken_at_wake = taken;
 }
@@ -477,9 +491,16 @@ fn steerableFrames() u64 {
 fn push(slot: *Slot, data: ?[*]const f32, frames: u32) void {
     const w = slot.written.load(.monotonic);
     if (frames > ring_frames - (w - slot.consumed.load(.acquire))) return;
-    for (0..frames) |i| {
-        const at: usize = @intCast((w + i) % ring_frames);
-        for (0..channels) |c| slot.ring[at * channels + c] = if (data) |d| d[i * channels + c] else 0;
+    const offset: usize = @intCast(w % ring_frames);
+    const first = @min(frames, ring_frames - offset) * channels;
+    const tail = slot.ring[offset * channels ..][0..first];
+    const head = slot.ring[0 .. frames * channels - first];
+    if (data) |d| {
+        @memcpy(tail, d[0..first]);
+        @memcpy(head, d[first..][0..head.len]);
+    } else {
+        @memset(tail, 0);
+        @memset(head, 0);
     }
     slot.written.store(w + frames, .release);
 }
@@ -494,13 +515,6 @@ fn target(slot: *const Slot) u32 {
 
 fn frameAt(slot: *const Slot, index: u64, c: usize) f32 {
     return slot.ring[@as(usize, @intCast(index % ring_frames)) * channels + c];
-}
-
-fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) f32 {
-    const c1 = 0.5 * (c - a);
-    const c2 = a - 2.5 * b + 2 * c - 0.5 * d;
-    const c3 = 0.5 * (d - a) + 1.5 * (b - c);
-    return ((c3 * t + c2) * t + c1) * t + b;
 }
 
 fn lateAfter(slot: *const Slot) i64 {
@@ -528,7 +542,7 @@ fn mixSlot(slot: *Slot, sum: []f32, frames: u32) bool {
     var from = slot.consumed.load(.monotonic);
     const end = slot.written.load(.acquire);
     if (slot.refilling) {
-        if (goal == 0 or end - from < goal + interpolation_lead) return false;
+        if (end - from < goal + interpolation_lead) return false;
         slot.refilling = false;
         slot.fraction = 0;
     }
@@ -555,7 +569,7 @@ fn mixSlot(slot: *Slot, sum: []f32, frames: u32) bool {
         const t: f32 = @floatCast(slot.fraction);
         const at = from + offset;
         for (0..channels) |c| {
-            sum[@as(usize, frame) * channels + c] += hermite(frameAt(slot, at, c), frameAt(slot, at + 1, c), frameAt(slot, at + 2, c), frameAt(slot, at + 3, c), t);
+            sum[@as(usize, frame) * channels + c] += pcm.hermite(frameAt(slot, at, c), frameAt(slot, at + 1, c), frameAt(slot, at + 2, c), frameAt(slot, at + 3, c), t);
         }
         slot.fraction += step;
         const whole = @floor(slot.fraction);
@@ -574,7 +588,7 @@ pub fn add(data: ?[*]u8, frames: u32, format: pcm.Format, silent: bool) bool {
     if (!running.load(.acquire)) return false;
     const bytes = data orelse return false;
     if (frames > max_write) return false;
-    window_write = @max(window_write, frames);
+    _ = window_write.fetchMax(frames, .monotonic);
     const t = now();
     if (last_add != 0 and t - last_add > @divTrunc(qpc_per_second * Policy.game_paused_ms, ms_per_second)) {
         for (&slots) |*slot| slot.resumed.store(true, .release);
@@ -593,9 +607,11 @@ pub fn add(data: ?[*]u8, frames: u32, format: pcm.Format, silent: bool) bool {
     const gain: f32 = @bitCast(gain_bits.load(.acquire));
     if (!mixed and (silent or gain == 1)) return false;
     var clips: u32 = 0;
+    const unchanged_surround = gain == 1 and !silent and (format.kind == .int24in32 or format.kind == .int16 or format.kind == .int24packed);
+    const mix_channels = if (unchanged_surround) @min(channels, format.channels) else format.channels;
     for (0..frames) |frame| {
         const base = frame * format.channels;
-        for (0..format.channels) |c| {
+        for (0..mix_channels) |c| {
             const game_sample = if (silent) 0 else pcm.read(format.kind, bytes, base + c);
             const other = if (c < channels) sum[frame * channels + c] else 0;
             if (pcm.write(format.kind, bytes, base + c, (game_sample + other) * gain)) clips += 1;
@@ -608,8 +624,7 @@ pub fn add(data: ?[*]u8, frames: u32, format: pcm.Format, silent: bool) bool {
 fn steer() void {
     while (running.load(.acquire)) {
         k32.Sleep(exclusive.steering_interval_ms);
-        largest_write.store(window_write, .release);
-        window_write = 0;
+        largest_write.store(window_write.swap(0, .acq_rel), .release);
         const base = @as(f64, @floatFromInt(capture_rate)) / @as(f64, @floatFromInt(game.rate));
         for (&slots) |*slot| {
             if (slot.state.load(.acquire) != .running) continue;

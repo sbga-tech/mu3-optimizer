@@ -106,6 +106,8 @@ ShortQueue=1
 CompactSE=1
 ; With the game's exclusive mode ([Sound] WasapiExclusive=1), keeps other programs audible and the game recordable. See docs/enhanced-exclusive-audio-guide.md.
 EnhancedExclusive=0
+; With ShortQueue in exclusive mode: how long the game's sound waits in your output device, in milliseconds. 0 lets the mod choose.
+ExclusiveQueueMs=0
 ```
 
 ## Rendering and UI patches
@@ -307,6 +309,10 @@ Six of the eight tap sound sets (Chuni, WoodBlock, Clap, Rain, Bell and Kick) be
 ### `EnhancedExclusive`
 
 The game has its own exclusive mode (`[Sound] WasapiExclusive=1` in `mu3.ini`), which makes hit sounds and music come out sooner. On its own, some devices refuse it, other programs go silent while the game runs, and the game cannot be recorded. With `EnhancedExclusive=1`, the game plays in exclusive mode on more devices, you still hear other programs, and you can record the game. It needs VB-CABLE, a free virtual audio device, and Windows 11. While the game runs, Windows shows VB-CABLE as your output device. Read the [EnhancedExclusive guide](docs/enhanced-exclusive-audio-guide.md) before turning it on.
+
+### `ExclusiveQueueMs`
+
+In exclusive mode (`[Sound] WasapiExclusive=1`), `ShortQueue` chooses how long the game's sound waits in your output device before it plays, as short as the device allows. The game log names the time it chose. Some devices need longer than the mod can tell, and then the sound crackles or breaks up. If you hear that, set `ExclusiveQueueMs` to a longer time in milliseconds, for example 20, and raise it until the sound is clean; the game log shows the time in use. `0` lets the mod choose. If your device stops playing because the time is too short, the mod lengthens it during the song and says so in the game log. The setting does nothing in shared mode or with `ShortQueue=0`.
 
 ## Building
 

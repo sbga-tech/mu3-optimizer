@@ -146,5 +146,8 @@ namespace MonoMod
 
         [IniField("Optimization.LowLatencyAudio", nameof(EnhancedExclusive), 0)]
         public static bool EnhancedExclusive;
+
+        [IniField("Optimization.LowLatencyAudio", nameof(ExclusiveQueueMs), 0)]
+        public static int ExclusiveQueueMs;
     }
 }

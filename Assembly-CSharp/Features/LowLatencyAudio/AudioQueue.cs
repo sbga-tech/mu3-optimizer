@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using MonoMod;
 using MU3.App;
@@ -44,7 +45,24 @@ internal static class AudioQueue
         public Mixing Mixing;
         public uint LeadMicroseconds;
         public uint Exclusive;
+        public uint Rule;
+        public uint Smooth;
+        public uint Stalls;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Held
+    {
+        public uint Queue;
+        public uint Rate;
+        public uint Stalls;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void HeldDelegate(out Held held);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void ExclusiveMsDelegate(uint milliseconds);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int StartDelegate(uint stepsPerSecond);
@@ -68,9 +86,14 @@ internal static class AudioQueue
     private static ChartDelegate _chart;
     private static ExcessDelegate _excess;
     private static MixingDelegate _mixing;
+    private static HeldDelegate _held;
     private static bool _inChart;
     private static bool _chartReady;
+    private static bool _chartExclusive;
+    private static bool _stallReported;
+    private static string _exclusiveLine;
     private static bool _reportedInactive;
+    private static bool _reportedSettingUnused;
     private static uint _chartQueue;
     private static Mixing _lastMixing;
     private static bool _steppedBack;
@@ -89,6 +112,8 @@ internal static class AudioQueue
             _chart = module.GetFunction<ChartDelegate>("mu3_audio_queue_chart");
             _excess = module.GetFunction<ExcessDelegate>("mu3_audio_queue_excess");
             _mixing = module.GetFunction<MixingDelegate>("mu3_audio_queue_mixing");
+            _held = module.GetFunction<HeldDelegate>("mu3_audio_queue_held");
+            module.GetFunction<ExclusiveMsDelegate>("mu3_audio_queue_exclusive_ms")((uint)Math.Max(MonoMod.LowLatencyAudioConfig.ExclusiveQueueMs, 0));
             application.gameObject.AddComponent<SongRelease>();
             return true;
         }
@@ -118,13 +143,62 @@ internal static class AudioQueue
         }
         _chartQueue = state.Queue;
         _lastMixing = state.Mixing;
-        if (state.Exclusive == 0)
-            Report(state.Mixing);
+        _chartExclusive = state.Exclusive != 0;
+        _stallReported = false;
+        if (_chartExclusive)
+            ReportExclusive(state);
+        else
+            ReportShared(state.Mixing);
         return state.Excess == 0 ? 0f : (float)(state.Excess + state.Period) / state.Rate;
+    }
+
+    private static string Milliseconds(uint frames, uint rate)
+    {
+        return (frames * 1000f / rate).ToString("0.0", CultureInfo.InvariantCulture);
+    }
+
+    private static void ReportShared(Mixing mixing)
+    {
+        if (MonoMod.LowLatencyAudioConfig.ExclusiveQueueMs > 0 && !_reportedSettingUnused)
+        {
+            _reportedSettingUnused = true;
+            Debug.Log(LogPrefix + Name + ": ExclusiveQueueMs has no effect, because the game is not playing in exclusive mode.");
+        }
+        Report(mixing);
+    }
+
+    private static void ReportExclusive(State state)
+    {
+        var setting = MonoMod.LowLatencyAudioConfig.ExclusiveQueueMs;
+        var waits = Milliseconds(state.Queue, state.Rate);
+        string line;
+        if (setting > 0)
+            line = ": ExclusiveQueueMs=" + setting + ", so in exclusive mode the game's sound waits " + waits + " ms in your output device; the mod's own choice would be "
+                + Milliseconds(state.Rule, state.Rate) + " ms." + (state.Queue < state.Rule ? " If the sound crackles, raise it or set it to 0." : "");
+        else if (state.Smooth != 0)
+            line = ": your output device does not report its steps, and Windows gives its period as " + Milliseconds(state.Period, state.Rate)
+                + " ms, so in exclusive mode the game's sound waits " + waits + " ms there.";
+        else
+            line = ": your output device takes sound in " + Milliseconds(state.Period, state.Rate) + " ms steps, so in exclusive mode the game's sound waits "
+                + waits + " ms there.";
+        if (line == _exclusiveLine)
+            return;
+        _exclusiveLine = line;
+        Debug.Log(LogPrefix + Name + line);
     }
 
     private static void Watch()
     {
+        if (_chartExclusive && !_stallReported)
+        {
+            _held(out var held);
+            if (held.Stalls > 0)
+            {
+                _stallReported = true;
+                Debug.LogWarning(LogPrefix + Name + ": your output device stopped playing because the game's sound waited too little there, so it now waits "
+                    + Milliseconds(held.Queue, held.Rate) + " ms.");
+            }
+        }
         _mixing(out var state);
         if (state.Mixing == _lastMixing)
             return;

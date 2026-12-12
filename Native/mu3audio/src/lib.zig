@@ -31,6 +31,14 @@ export fn mu3_audio_queue_excess() u32 {
     return audio_queue.excess();
 }
 
+export fn mu3_audio_queue_exclusive_ms(ms: u32) void {
+    audio_queue.setExclusiveMs(ms);
+}
+
+export fn mu3_audio_queue_held(out: *audio_queue.Held) void {
+    audio_queue.held(out);
+}
+
 export fn mu3_audio_queue_mixing(state: *audio_burst.Mixing) void {
     audio_burst.mixing(state);
 }

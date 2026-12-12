@@ -36,6 +36,13 @@ const int32_scale: f64 = 2147483648;
 const int24_shift = 8;
 const full_scale: f32 = 1;
 
+pub fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) f32 {
+    const c1 = 0.5 * (c - a);
+    const c2 = a - 2.5 * b + 2 * c - 0.5 * d;
+    const c3 = 0.5 * (d - a) + 1.5 * (b - c);
+    return ((c3 * t + c2) * t + c1) * t + b;
+}
+
 pub fn containerBits(kind: Kind) u16 {
     return switch (kind) {
         .int16 => 16,
@@ -95,10 +102,16 @@ pub const Remix = struct {
     from: u32,
     to: u32,
     gains: [max_channels][max_channels]f32,
+    surround_to_stereo: bool,
 
     pub fn init(from: Layout, to: Layout) ?Remix {
         if (!fits(from) or !fits(to) or to.mask & front_pair_mask != front_pair_mask) return null;
-        var remix: Remix = .{ .from = from.channels, .to = to.channels, .gains = std.mem.zeroes([max_channels][max_channels]f32) };
+        var remix: Remix = .{
+            .from = from.channels,
+            .to = to.channels,
+            .gains = std.mem.zeroes([max_channels][max_channels]f32),
+            .surround_to_stereo = from.mask == five_one_mask and to.mask == front_pair_mask,
+        };
         const left = slot(to.mask, front_left_speaker);
         const right = slot(to.mask, front_right_speaker);
         var rest = from.mask;
@@ -119,6 +132,13 @@ pub const Remix = struct {
     pub fn frame(self: *const Remix, kind: Kind, data: [*]const u8, index: usize) [max_channels]f32 {
         var out = std.mem.zeroes([max_channels]f32);
         const base = index * self.from;
+        if (self.surround_to_stereo and kind == .int24in32) {
+            const center = folded_gain * read(.int24in32, data, base + 2);
+            inline for (0..2) |side| {
+                out[side] = read(.int24in32, data, base + side) + center + folded_gain * read(.int24in32, data, base + 4 + side);
+            }
+            return out;
+        }
         for (0..self.from) |source| {
             const value = read(kind, data, base + source);
             for (0..self.to) |dest| out[dest] += self.gains[dest][source] * value;

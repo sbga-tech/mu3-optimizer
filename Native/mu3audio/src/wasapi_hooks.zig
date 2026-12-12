@@ -55,9 +55,9 @@ pub const Open = struct {
 pub const QueueHooks = struct {
     exclusive_requested: *const fn () void,
     open_shared: *const fn (client: *const Client, open: Open) HRESULT,
-    opened: *const fn (client: *const Client, exclusive: bool) void,
+    opened: *const fn (client: *const Client, exclusive: bool, rate: u32) void,
     padding: *const fn (client: *const Client, real: u32) u32,
-    released: *const fn (client: *const Client, frames: u32) void,
+    released: *const fn (client: *const Client, frames: u32, padding_after: ?u32) void,
 };
 
 pub const Outcome = union(enum) {
@@ -66,11 +66,14 @@ pub const Outcome = union(enum) {
     pass_through,
 };
 
+pub const Release = struct { mixed: bool = false, packets: u32 = 0 };
+
 pub const ExclusiveHooks = struct {
     open_exclusive: *const fn (client: *const Client, open: Open) Outcome,
     shared_opened: *const fn () void,
     invalidated: *const fn (client: *const Client) void,
-    release: *const fn (data: ?[*]u8, frames: u32, silent: bool, queued: ?u32) bool,
+    release: *const fn (data: ?[*]u8, frames: u32, silent: bool) Release,
+    publish: *const fn (packets: u32, padding_after: ?u32) void,
     default_endpoint: *const fn (enumerator: *const Enumerator, out: ?*?*Device) ?HRESULT,
     notification_client: *const fn (client: ?*NotificationClient) ?*NotificationClient,
 };
@@ -144,10 +147,6 @@ pub fn isExclusive(client: *const Client) bool {
     return exclusive_client.load(.acquire) == @intFromPtr(client);
 }
 
-pub fn realPadding(client: *const Client, padding: *u32) HRESULT {
-    return original_padding.?(client, padding);
-}
-
 pub fn bufferFrames(client: *const Client, frames: *u32) HRESULT {
     return original_buffer_size.?(client, frames);
 }
@@ -198,18 +197,18 @@ fn originals(render: *const Render) RenderHooks {
     unreachable;
 }
 
-fn opened(client: *const Client, is_exclusive: bool) void {
+fn opened(client: *const Client, is_exclusive: bool, wave: ?*const audio.WAVEFORMATEX) void {
     exclusive_client.store(if (is_exclusive) @intFromPtr(client) else 0, .release);
     stream = client;
     hookRender(client);
-    if (queue) |q| q.opened(client, is_exclusive);
+    if (queue) |q| q.opened(client, is_exclusive, if (wave) |f| f.nSamplesPerSec else 0);
 }
 
 fn openShared(client: *const Client, open: Open) HRESULT {
     if (format) |f| f.shared();
     const hr = if (queue) |q| q.open_shared(client, open) else initializeShared(client, open);
     if (!hr.failed) {
-        opened(client, false);
+        opened(client, false, open.format);
         if (exclusive) |e| e.shared_opened();
     }
     return hr;
@@ -231,7 +230,7 @@ fn hookedInitialize(
     if (exclusive) |e| {
         switch (e.open_exclusive(client, open)) {
             .opened => |hr| {
-                if (!hr.failed) opened(client, true);
+                if (!hr.failed) opened(client, true, format_arg);
                 return hr;
             },
             .shared => {
@@ -244,7 +243,7 @@ fn hookedInitialize(
     }
     if (format) |f| f.shared();
     const hr = original_initialize.?(client, mode, flags, duration, periodicity, format_arg, session);
-    if (!hr.failed) opened(client, true);
+    if (!hr.failed) opened(client, true, format_arg);
     return hr;
 }
 
@@ -280,15 +279,15 @@ fn hookedRelease(render: *const Render, frames: u32, flags: u32) callconv(.winap
     if (!fromCri(@returnAddress())) return original_release(render, frames, flags);
     lock();
     defer unlock();
-    var release_flags = flags;
-    if (exclusive) |e| {
-        if (e.release(cri_data, frames, flags & silent_flag != 0, queuedFrames())) release_flags &= ~silent_flag;
-    }
+    const staged = if (exclusive) |e| e.release(cri_data, frames, flags & silent_flag != 0) else Release{};
+    const release_flags = if (staged.mixed) flags & ~silent_flag else flags;
     if (format) |f| f.convert(frames);
     const hr = original_release(render, frames, release_flags);
     if (hr.failed) return hr;
+    const after = if (queue != null or staged.packets != 0) queuedFrames() else null;
+    if (staged.packets != 0) exclusive.?.publish(staged.packets, after);
     if (queue) |q| {
-        if (stream) |client| q.released(client, frames);
+        if (stream) |client| q.released(client, frames, after);
     }
     return hr;
 }

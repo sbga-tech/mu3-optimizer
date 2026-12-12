@@ -19,6 +19,8 @@ const HRESULT = w32.zig.HRESULT;
 const Policy = struct {
     const cable_hardware_id = "VBAudioVACWDM";
     const copy_buffer_ms = 100;
+    const packet_frames = 256;
+    const packet_count = 128;
     const copy_target_steps = 2;
     const copy_settle_seconds = 30;
     const steering_headroom = 2;
@@ -133,8 +135,15 @@ const Copy = struct {
     render: *const audio.IAudioRenderClient,
     buffer: u32,
     target: u32,
+    period: u32,
+    cable_per_game: f64,
     out: pcm.Format,
     remix: pcm.Remix,
+
+    fn releaseClients(self: *const Copy) void {
+        _ = self.render.IUnknown.Release();
+        _ = self.client.IUnknown.Release();
+    }
 };
 
 var started: std.atomic.Value(bool) = .init(false);
@@ -149,7 +158,20 @@ var trial: exclusive_format.Trial = .{ .flags = 0, .duration = 0, .periodicity =
 var refused: exclusive_format.Refused = .{};
 var switch_fail: default.Fail = .none;
 var copying: std.atomic.Value(bool) = .init(false);
-var copy: ?Copy = null;
+var cable_rate: std.atomic.Value(u32) = .init(0);
+var wake_copy: w32.foundation.HANDLE = undefined;
+var counter_rate: i64 = 0;
+const Packet = struct {
+    bytes: [Policy.packet_frames * pcm.max_channels * @sizeOf(f32)]u8,
+    frames: u32,
+    silent: bool,
+    queued: ?u32,
+    submitted: i64,
+};
+var packets: [Policy.packet_count]Packet = undefined;
+var published: std.atomic.Value(u64) = .init(0);
+var consumed: std.atomic.Value(u64) = .init(0);
+var waiting_for_audio: std.atomic.Value(bool) = .init(false);
 var game: pcm.Format = .{ .kind = .int16, .channels = 2, .rate = 48000 };
 var mask: u32 = 0;
 var cable_id: [max_text:0]u16 = undefined;
@@ -158,14 +180,20 @@ var reason: std.atomic.Value(u32) = .init(@intFromEnum(Status.waiting));
 var stayed_pids: [Policy.max_stayed]u32 = undefined;
 var stayed_count: usize = 0;
 var copy_lost_hr: std.atomic.Value(i32) = .init(0);
-var lead_sum: std.atomic.Value(i64) = .init(0);
-var lead_count: std.atomic.Value(u32) = .init(0);
+const LeadWindow = struct {
+    sum: i64 = 0,
+    count: u32 = 0,
+    minimum: i32 = std.math.maxInt(i32),
+};
+
+var lead_window: LeadWindow = .{};
+var copy_goal: std.atomic.Value(u32) = .init(0);
 var last_lead: std.atomic.Value(i32) = .init(0);
 var correction: std.atomic.Value(i32) = .init(0);
 var dropped: std.atomic.Value(u32) = .init(0);
 var refills: std.atomic.Value(u32) = .init(0);
 var limited: std.atomic.Value(bool) = .init(false);
-var step_bits: std.atomic.Value(u64) = .init(@bitCast(@as(f64, 1)));
+var resample_step: f64 = 1;
 var reopened: ?*const hooks.Client = null;
 
 var window: [4][pcm.max_channels]f32 = std.mem.zeroes([4][pcm.max_channels]f32);
@@ -339,6 +367,8 @@ fn openCopy(device: *audio.IMMDevice, hr: *HRESULT) ?Copy {
         .render = @ptrCast(@alignCast(raw)),
         .buffer = buffer,
         .target = @min(step_frames * Policy.copy_target_steps, buffer / 2),
+        .period = step_frames,
+        .cable_per_game = @as(f64, @floatFromInt(out.rate)) / @as(f64, @floatFromInt(game.rate)),
         .out = out,
         .remix = remix,
     };
@@ -360,7 +390,10 @@ fn openCopyOnCable(enumerator: *audio.IMMDeviceEnumerator, any_cable: *bool, hr:
         if (!isCable(device)) continue;
         any_cable.* = true;
         const opened_copy = openCopy(device, hr) orelse continue;
-        if (!storeId(device, &cable_id)) continue;
+        if (!storeId(device, &cable_id)) {
+            opened_copy.releaseClients();
+            continue;
+        }
         return opened_copy;
     }
     return null;
@@ -386,6 +419,7 @@ pub fn start() i32 {
         .shared_opened = sharedOpened,
         .invalidated = invalidated,
         .release = release,
+        .publish = publish,
         .default_endpoint = default.defaultEndpoint,
         .notification_client = default.notificationClient,
     };
@@ -402,14 +436,11 @@ fn engage(target: *audio.IMMDevice, enumerator: *audio.IMMDeviceEnumerator) Stat
     if (!storeId(target, &opened_on)) return .no_output;
     build = windowsBuild();
     if (build < process_loopback_min_build) return .windows_too_old;
-    var any_cable = false;
-    const stream = openCopyOnCable(enumerator, &any_cable, &hr) orelse {
-        status_hr.store(code(hr), .release);
-        return if (any_cable) .copy_failed else .no_cable;
-    };
+    const recorded = startRecording();
+    if (recorded != .engaged) return recorded;
     switch_fail = default.engage(enumerator, &opened_on, &cable_id, listed, usable, isCable);
     if (switch_fail != .none) {
-        _ = stream.client.IUnknown.Release();
+        stopCopy(HRESULT.fromInt(0));
         return .default_switch_failed;
     }
     stayed_count = default.waitOthersLeave(enumerator, &opened_on, &stayed_pids);
@@ -417,22 +448,9 @@ fn engage(target: *audio.IMMDevice, enumerator: *audio.IMMDeviceEnumerator) Stat
     if (hr.failed) {
         status_hr.store(code(hr), .release);
         default.bail(.none);
-        _ = stream.client.IUnknown.Release();
+        stopCopy(HRESULT.fromInt(0));
         return .capture_failed;
     }
-    hr = stream.client.Start();
-    if (hr.failed) {
-        status_hr.store(code(hr), .release);
-        mix.stop();
-        default.bail(.none);
-        return .copy_failed;
-    }
-    copy = stream;
-    copying.store(true, .release);
-    position = 0;
-    step_bits.store(@bitCast(@as(f64, @floatFromInt(game.rate)) / @as(f64, @floatFromInt(stream.out.rate))), .release);
-    const steering = std.Thread.spawn(.{}, steer, .{}) catch null;
-    if (steering) |t| t.detach();
     return .engaged;
 }
 
@@ -515,20 +533,120 @@ fn invalidated(client: *const hooks.Client) void {
 }
 
 pub fn exit() void {
+    stopCopy(HRESULT.fromInt(0));
     default.leave();
 }
 
 fn stopCopy(hr: HRESULT) void {
-    if (!copying.swap(false, .acq_rel)) return;
-    copy_lost_hr.store(code(hr), .release);
-    if (copy) |c| _ = c.client.Stop();
+    if (hr.failed) copy_lost_hr.store(code(hr), .release);
+    copying.store(false, .release);
 }
 
-fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) f32 {
-    const c1 = 0.5 * (c - a);
-    const c2 = a - 2.5 * b + 2 * c - 0.5 * d;
-    const c3 = 0.5 * (d - a) + 1.5 * (b - c);
-    return ((c3 * t + c2) * t + c1) * t + b;
+const Startup = struct {
+    ready: w32.foundation.HANDLE,
+    result: Status = .copy_failed,
+};
+
+fn startRecording() Status {
+    const ready = k32.CreateEventW(null, 0, 0, null) orelse return .copy_failed;
+    defer _ = k32.CloseHandle(ready);
+    var startup = Startup{ .ready = ready };
+    const thread = std.Thread.spawn(.{}, record, .{&startup}) catch return .copy_failed;
+    _ = k32.WaitForSingleObject(ready, std.math.maxInt(u32));
+    thread.detach();
+    return startup.result;
+}
+
+fn recordingStream(hr: *HRESULT, any_cable: *bool) ?Copy {
+    var raw: *anyopaque = undefined;
+    hr.* = ole32.CoCreateInstance(audio.CLSID_MMDeviceEnumerator, null, com.CLSCTX_ALL, audio.IID_IMMDeviceEnumerator, &raw);
+    if (hr.failed) return null;
+    const enumerator: *audio.IMMDeviceEnumerator = @ptrCast(@alignCast(raw));
+    defer _ = enumerator.IUnknown.Release();
+    return openCopyOnCable(enumerator, any_cable, hr);
+}
+
+fn record(startup: *Startup) void {
+    var notified = false;
+    defer if (!notified) {
+        _ = k32.SetEvent(startup.ready);
+    };
+    var hr = ole32.CoInitializeEx(null, com.COINIT_MULTITHREADED);
+    if (hr.failed) return status_hr.store(code(hr), .release);
+    defer ole32.CoUninitialize();
+    var any_cable = false;
+    const stream = recordingStream(&hr, &any_cable) orelse {
+        status_hr.store(code(hr), .release);
+        if (!any_cable and !hr.failed) startup.result = .no_cable;
+        return;
+    };
+    defer stream.releaseClients();
+    wake_copy = k32.CreateEventW(null, 0, 0, null) orelse return;
+    defer {
+        hooks.lock();
+        _ = k32.CloseHandle(wake_copy);
+        hooks.unlock();
+    }
+    hr = stream.client.Start();
+    if (hr.failed) return status_hr.store(code(hr), .release);
+    defer _ = stream.client.Stop();
+    var frequency: w32.foundation.LARGE_INTEGER = .{ .QuadPart = 0 };
+    _ = k32.QueryPerformanceFrequency(&frequency);
+    counter_rate = frequency.QuadPart;
+    cable_rate.store(stream.out.rate, .release);
+    copy_goal.store(stream.target, .release);
+    resample_step = 1 / stream.cable_per_game;
+    copying.store(true, .release);
+    startup.result = .engaged;
+    notified = true;
+    _ = k32.SetEvent(startup.ready);
+    steer(&stream);
+}
+
+fn timestamp() i64 {
+    var ticks: w32.foundation.LARGE_INTEGER = .{ .QuadPart = 0 };
+    _ = k32.QueryPerformanceCounter(&ticks);
+    return ticks.QuadPart;
+}
+
+fn stage(data: ?[*]const u8, frames: u32, silent: bool) u32 {
+    if (frames == 0 or !copying.load(.acquire)) return 0;
+    var next = published.load(.monotonic);
+    const needed = std.math.divCeil(u64, frames, Policy.packet_frames) catch unreachable;
+    if (next - consumed.load(.acquire) + needed > packets.len) {
+        _ = dropped.fetchAdd(@intCast(@as(u64, frames) * cable_rate.load(.monotonic) / game.rate), .monotonic);
+        return 0;
+    }
+    const stride = pcm.blockBytes(game);
+    var offset: u32 = 0;
+    while (offset < frames) : (next += 1) {
+        const p = &packets[next % packets.len];
+        p.frames = @min(frames - offset, Policy.packet_frames);
+        p.silent = silent or data == null;
+        if (!p.silent) {
+            const size = p.frames * stride;
+            @memcpy(p.bytes[0..size], data.?[offset * stride ..][0..size]);
+        }
+        offset += p.frames;
+    }
+    return @intCast(needed);
+}
+
+fn publish(count: u32, padding_after: ?u32) void {
+    const first = published.load(.monotonic);
+    const end = first + count;
+    const at = timestamp();
+    var queued = padding_after;
+    var index = end;
+    while (index > first) {
+        index -= 1;
+        const packet = &packets[index % packets.len];
+        packet.queued = queued;
+        packet.submitted = at;
+        if (queued) |n| queued = n -| packet.frames;
+    }
+    published.store(end, .release);
+    if (waiting_for_audio.swap(false, .acq_rel)) _ = k32.SetEvent(wake_copy);
 }
 
 fn frameOf(data: ?[*]const u8, index: usize, remix: *const pcm.Remix) [pcm.max_channels]f32 {
@@ -541,19 +659,20 @@ fn outputsFor(frames: u32, step: f64) u32 {
     return @intFromFloat(@ceil((@as(f64, @floatFromInt(frames)) - position) / step));
 }
 
-fn write(data: ?[*]const u8, frames: u32, silent: bool, queued: ?u32) void {
-    if (!copying.load(.acquire)) return;
-    const c = if (copy) |*v| v else return;
+fn write(c: *const Copy, first: u64, end: u64, frames: u32) void {
     var padding: u32 = 0;
     var hr = c.client.GetCurrentPadding(&padding);
     if (hr.failed) return stopCopy(hr);
     if (padding == 0 and c.target > 0) {
         var fill: ?*u8 = null;
-        if (c.render.GetBuffer(c.target, &fill).failed or c.render.ReleaseBuffer(c.target, @intCast(@intFromEnum(audio.AUDCLNT_BUFFERFLAGS_SILENT))).failed) return stopCopy(hr);
+        hr = c.render.GetBuffer(c.target, &fill);
+        if (hr.failed) return stopCopy(hr);
+        hr = c.render.ReleaseBuffer(c.target, @intCast(@intFromEnum(audio.AUDCLNT_BUFFERFLAGS_SILENT)));
+        if (hr.failed) return stopCopy(hr);
         padding = c.target;
         _ = refills.fetchAdd(1, .monotonic);
     }
-    const step: f64 = @bitCast(step_bits.load(.acquire));
+    const step = resample_step;
     const wanted = outputsFor(frames, step);
     const fit = @min(wanted, c.buffer - padding);
     if (fit < wanted) _ = dropped.fetchAdd(wanted - fit, .monotonic);
@@ -562,64 +681,108 @@ fn write(data: ?[*]const u8, frames: u32, silent: bool, queued: ?u32) void {
         var out: ?*u8 = null;
         hr = c.render.GetBuffer(fit, &out);
         if (hr.failed) return stopCopy(hr);
-        dst = if (out) |o| @ptrCast(o) else return stopCopy(hr);
+        dst = if (out) |o| @ptrCast(o) else return stopCopy(w32.foundation.E_FAIL);
     }
-    const source: ?[*]const u8 = if (silent) null else data;
     var produced: u32 = 0;
-    for (0..frames) |i| {
-        window[0] = window[1];
-        window[1] = window[2];
-        window[2] = window[3];
-        window[3] = frameOf(source, i, &c.remix);
-        while (position < 1) : (position += step) {
-            if (produced < fit) {
-                const t: f32 = @floatCast(position);
-                const base = @as(usize, produced) * c.out.channels;
-                for (0..c.out.channels) |ch| {
-                    _ = pcm.write(c.out.kind, dst.?, base + ch, hermite(window[0][ch], window[1][ch], window[2][ch], window[3][ch], t));
+    var index = first;
+    while (index < end) : (index += 1) {
+        const packet = &packets[index % packets.len];
+        const source: ?[*]const u8 = if (packet.silent) null else &packet.bytes;
+        for (0..packet.frames) |i| {
+            window[0] = window[1];
+            window[1] = window[2];
+            window[2] = window[3];
+            window[3] = frameOf(source, i, &c.remix);
+            while (position < 1) : (position += step) {
+                if (produced < fit) {
+                    const t: f32 = @floatCast(position);
+                    const base = @as(usize, produced) * c.out.channels;
+                    for (0..c.out.channels) |ch| {
+                        _ = pcm.write(c.out.kind, dst.?, base + ch, pcm.hermite(window[0][ch], window[1][ch], window[2][ch], window[3][ch], t));
+                    }
                 }
+                produced += 1;
             }
-            produced += 1;
+            position -= 1;
         }
-        position -= 1;
     }
     if (fit > 0) {
+        if (produced < fit) @memset(dst.?[produced * pcm.blockBytes(c.out) .. fit * pcm.blockBytes(c.out)], 0);
         hr = c.render.ReleaseBuffer(fit, 0);
         if (hr.failed) return stopCopy(hr);
     }
-    const on_speakers = queued orelse return;
-    const cable_per_game = @as(f64, @floatFromInt(c.out.rate)) / @as(f64, @floatFromInt(game.rate));
-    const lead = @as(f64, @floatFromInt(padding + fit)) - @as(f64, @floatFromInt(on_speakers + frames)) * cable_per_game;
-    _ = lead_sum.fetchAdd(@intFromFloat(@round(lead)), .monotonic);
-    _ = lead_count.fetchAdd(1, .monotonic);
+    const packet = &packets[(end - 1) % packets.len];
+    const queued = packet.queued orelse return;
+    const elapsed = @as(f64, @floatFromInt(timestamp() - packet.submitted)) / @as(f64, @floatFromInt(counter_rate));
+    const outstanding = @max(0, @as(f64, @floatFromInt(queued)) - elapsed * @as(f64, @floatFromInt(game.rate)));
+    const lead: i32 = @intFromFloat(@round(@as(f64, @floatFromInt(padding + fit)) - outstanding * c.cable_per_game));
+    lead_window.sum += lead;
+    lead_window.count += 1;
+    lead_window.minimum = @min(lead_window.minimum, lead);
 }
 
-fn release(data: ?[*]u8, frames: u32, silent: bool, queued: ?u32) bool {
-    if (!default.isEngaged()) return false;
-    write(data, frames, silent, queued);
-    return mix.add(data, frames, game, silent);
+fn release(data: ?[*]u8, frames: u32, silent: bool) hooks.Release {
+    if (!default.isEngaged()) return .{};
+    const count = stage(data, frames, silent);
+    return .{ .mixed = mix.add(data, frames, game, silent), .packets = count };
 }
 
-fn steer() void {
-    const c = copy.?;
+fn steer(c: *const Copy) void {
     var steering: Steering = .{};
-    const base = @as(f64, @floatFromInt(game.rate)) / @as(f64, @floatFromInt(c.out.rate));
+    const base = 1 / c.cable_per_game;
+    var goal = c.target;
+    var measured_ms: u32 = 0;
+    var worst_dip: u32 = 0;
+    const reduction_step = std.math.divCeil(u32, c.period * Policy.steering_interval_ms, Policy.copy_settle_seconds * ms_per_second) catch unreachable;
+    const interval = @divTrunc(counter_rate * Policy.steering_interval_ms, ms_per_second);
+    var last = timestamp();
+    var next: u64 = 0;
+    const batch_frames: u32 = @max(1, @as(u32, @intFromFloat(@ceil(@as(f64, @floatFromInt(c.period)) * base))));
     while (copying.load(.acquire)) {
-        k32.Sleep(Policy.steering_interval_ms);
-        const count = lead_count.swap(0, .acq_rel);
-        const sum = lead_sum.swap(0, .acq_rel);
-        if (count == 0) continue;
-        const lead = @as(f64, @floatFromInt(sum)) / @as(f64, @floatFromInt(count));
+        const end = published.load(.acquire);
+        if (next == end) {
+            _ = waiting_for_audio.swap(true, .acq_rel);
+            if (next == published.load(.acquire) and copying.load(.acquire)) {
+                const wait = k32.WaitForSingleObject(wake_copy, Policy.steering_interval_ms);
+                if (wait == w32.foundation.WAIT_FAILED) return stopCopy(w32.foundation.E_FAIL);
+            }
+            waiting_for_audio.store(false, .release);
+            continue;
+        }
+        const first = next;
+        var frames: u32 = 0;
+        while (next < end) {
+            const size = packets[next % packets.len].frames;
+            if (frames != 0 and frames + size > batch_frames) break;
+            frames += size;
+            next += 1;
+        }
+        write(c, first, next, frames);
+        consumed.store(next, .release);
+        const at = timestamp();
+        if (at - last < interval) continue;
+        last = at;
+        const samples = lead_window;
+        lead_window = .{};
+        if (samples.count == 0) continue;
+        const lead = @as(f64, @floatFromInt(samples.sum)) / @as(f64, @floatFromInt(samples.count));
         last_lead.store(@intFromFloat(@round(lead)), .release);
-        const result = steering.correct(lead - @as(f64, @floatFromInt(c.target)), @floatFromInt(c.out.rate));
-        step_bits.store(@bitCast(base * (1 + result.ratio)), .release);
+        const dip = @max(0, @as(i64, goal) - samples.minimum);
+        worst_dip = @max(worst_dip, @as(u32, @intCast(dip)));
+        if (measured_ms < Policy.copy_settle_seconds * ms_per_second) measured_ms += Policy.steering_interval_ms;
+        if (measured_ms >= Policy.copy_settle_seconds * ms_per_second and c.period > 0) {
+            const needed = if (refills.load(.acquire) > 1 or dropped.load(.acquire) != 0) c.target else @min(c.target, c.period +| worst_dip);
+            goal = @max(goal -| reduction_step, needed);
+            copy_goal.store(goal, .release);
+        }
+        const result = steering.correct(lead - @as(f64, @floatFromInt(goal)), @floatFromInt(c.out.rate));
+        resample_step = base * (1 + result.ratio);
         correction.store(ppmHundredths(result.ratio), .release);
         if (result.limited) limited.store(true, .release);
     }
 }
 
 pub fn state(out: *State) void {
-    const c = copy;
     const chosen = choice;
     out.* = .{
         .status = currentStatus(),
@@ -627,7 +790,7 @@ pub fn state(out: *State) void {
         .build = build,
         .cri = if (chosen) |v| v.cri else game,
         .device = if (chosen) |v| v.device else game,
-        .cable_rate = if (c) |v| v.out.rate else 0,
+        .cable_rate = cable_rate.load(.acquire),
         .switch_fail = switch_fail,
         .stayed = @intCast(stayed_count),
         .engaged = @intFromBool(default.isEngaged()),
@@ -636,7 +799,7 @@ pub fn state(out: *State) void {
         .copying = @intFromBool(copying.load(.acquire)),
         .copy_lost_hr = copy_lost_hr.load(.acquire),
         .copy_lead = last_lead.load(.acquire),
-        .copy_target = if (c) |v| v.target else 0,
+        .copy_target = copy_goal.load(.acquire),
         .copy_ppm_x100 = correction.load(.acquire),
         .copy_dropped = dropped.load(.acquire),
         .copy_refills = refills.load(.acquire),
