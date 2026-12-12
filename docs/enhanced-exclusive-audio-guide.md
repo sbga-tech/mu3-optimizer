@@ -1,12 +1,11 @@
 # EnhancedExclusive
 
-The game has its own exclusive mode. It plays the game's sound directly on your speakers or headphones, skipping the Windows mixer, so hit sounds and music come out sooner. On its own it has three problems: some devices refuse it and the game is silent, every other program goes silent while the game runs, and the game cannot be recorded. EnhancedExclusive fixes all three.
+Exclusive mode gives the game sole use of your speakers or headphones. Depending on your device and driver, it can reduce the delay you hear. `EnhancedExclusive` helps the game work with more devices and lets you use VB-CABLE to hear other programs and record the game.
 
 ## What you need
 
 - The game's exclusive mode turned on: `WasapiExclusive=1` under `[Sound]` in `mu3.ini`.
-- VB-CABLE, a free virtual audio device by VB-Audio.
-- Windows 11, to hear other programs and to record the game. On Windows 10 the game still plays in exclusive mode, but other programs are silent while it runs.
+- To hear other programs on the same speakers and record the game, you need Windows 11 and VB-CABLE, a virtual audio device from VB-Audio. Without them, the game can still use exclusive mode on compatible devices, but other programs can lose sound on those speakers.
 
 ## Setting it up
 
@@ -20,9 +19,9 @@ VB-CABLE is donationware by VB-Audio; if you find it useful, you can support it 
 
 ## While the game runs
 
-- Windows' sound settings show CABLE Input (VB-Audio Virtual Cable) as your output device until the game closes. This is expected: your sound still comes out of your speakers.
-- Other programs, such as a browser, music or voice chat, still play on your speakers, slightly later than usual.
-- A program set to play on your speakers by name, rather than on Default, cannot be heard while the game runs. The game log names it. In Windows' sound settings (Volume mixer), set its output to Default.
+- With VB-CABLE active, Windows shows CABLE Input (VB-Audio Virtual Cable) as the default output until the game closes. The game still plays on your speakers.
+- Programs that follow the default output can play through the same speakers, with some extra delay.
+- If a program goes silent, set its output to Default in the Windows volume mixer and restart that program if needed. A program that tries to use your speakers directly cannot share them with the game.
 - Programs set to another device, for example voice chat on a headset, are not affected.
 - Sound from the program you started the game with, such as a launcher, cannot be heard while the game runs.
 
@@ -34,19 +33,19 @@ VB-CABLE is donationware by VB-Audio; if you find it useful, you can support it 
 
 ## Changing or unplugging the output during play
 
-- If you choose other speakers or headphones in Windows' sound settings, the game moves to them, and Windows' output shows CABLE Input again.
-- If you choose CABLE Input yourself, or a device that cannot play the game's sound this way, EnhancedExclusive stops. Your previous output becomes Windows' output again, and the game plays normally until you restart it.
+- Choose the speakers or headphones you want in Windows' sound settings. Playback may pause briefly while the game switches devices. Windows will show CABLE Input again if the switch succeeds.
+- If the new device cannot play the game in exclusive mode, check the game log and the Windows default output. Restart the game to try exclusive mode again.
 - If you unplug the output, EnhancedExclusive stops. Choose an output in Windows' sound settings.
 
 ## Recording the game
 
 - Record CABLE Output (VB-Audio Virtual Cable) to get the game and other programs together.
 - In OBS, an Application Audio Capture source for the game, or Game Capture with "Capture Audio", records the game alone.
-- Recordings of the game's sound arrive about 70 ms late. In OBS, open Advanced Audio Properties and set the Sync Offset of the source that records the game's sound to about -70 ms. If OBS's Low Latency Audio Buffering Mode is on, add a Render Delay filter of about 70 ms to the game's video source instead.
+- Check a short recording before adjusting sync. If the game audio is late in OBS, open Advanced Audio Properties and set a negative Sync Offset on the game audio source. For example, try `-70 ms` if the sound is 70 ms late. With Low Latency Audio Buffering Mode on, delay the game video by the same amount with a Render Delay filter instead. An offset on CABLE Output affects every program recorded through it.
 
 ## After a crash
 
-If the game crashes, Windows' output stays on CABLE Input and you hear nothing from other programs. Open Windows' sound settings and choose your speakers or headphones again.
+If Windows still shows CABLE Input after the game closes or crashes, open sound settings and choose your speakers or headphones again.
 
 ## Good to know
 

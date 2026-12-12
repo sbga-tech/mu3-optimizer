@@ -106,7 +106,7 @@ ShortQueue=1
 CompactSE=1
 ; With the game's exclusive mode ([Sound] WasapiExclusive=1), keeps other programs audible and the game recordable. See docs/enhanced-exclusive-audio-guide.md.
 EnhancedExclusive=0
-; With ShortQueue in exclusive mode: how long the game's sound waits in your output device, in milliseconds. 0 lets the mod choose.
+; Exclusive queue target in milliseconds with ShortQueue on. 0 lets the mod choose.
 ExclusiveQueueMs=0
 ```
 
@@ -292,15 +292,11 @@ It needs `FlipModel` and `VSync=1`; without either, the setting does nothing.
 
 ### `ShortQueue`
 
-Hit sounds and music come out sooner. In testing with one USB audio device, hit sounds came out in about 17 ms instead of 42 ms, also with busy programs running alongside, and frames took about as long as before.
+`ShortQueue` reduces the amount of sound the game queues during songs. How much sooner you hear a hit depends on your output device and driver. If the music sounds early or late against the notes, check your in-game timing adjustment.
 
-The music comes out about 42 ms earlier against the notes on screen. If you tuned the game's timing setting to your ears, you may need to tune it again.
+In shared mode, Windows may also process sound more frequently for other programs on the same output device. This can use a little more CPU time. If the game cannot keep up, the mod allows more time for playback and reports the change in the game log.
 
-If your PC cannot keep the shortest delay during a song, the mod switches to a slightly longer one (hit sounds in about 22 ms) and says so in the game log. If the sound breaks up briefly during a song, the delay grows a little, and later songs keep it.
-
-While the game runs, other programs on the same output device also use a shorter audio step, and Windows uses slightly more processor time for sound. Both go back to normal about 10 seconds after the game closes. Other output devices are not affected. If your output device has no shorter step, sound still comes out sooner, a few milliseconds less so; the game log says when this is the case.
-
-With the game's exclusive mode (`[Sound] WasapiExclusive=1`), sound comes out sooner as well.
+`ShortQueue` also works with the game's exclusive mode (`[Sound] WasapiExclusive=1`), with or without `EnhancedExclusive`. Exclusive mode isn't always faster than shared mode.
 
 ### `CompactSE`
 
@@ -308,11 +304,11 @@ Six of the eight tap sound sets (Chuni, WoodBlock, Clap, Rain, Bell and Kick) be
 
 ### `EnhancedExclusive`
 
-The game has its own exclusive mode (`[Sound] WasapiExclusive=1` in `mu3.ini`), which makes hit sounds and music come out sooner. On its own, some devices refuse it, other programs go silent while the game runs, and the game cannot be recorded. With `EnhancedExclusive=1`, the game plays in exclusive mode on more devices, you still hear other programs, and you can record the game. It needs VB-CABLE, a free virtual audio device, and Windows 11. While the game runs, Windows shows VB-CABLE as your output device. Read the [EnhancedExclusive guide](docs/enhanced-exclusive-audio-guide.md) before turning it on.
+If you use the game's exclusive mode (`[Sound] WasapiExclusive=1`), `EnhancedExclusive=1` lets the game use more output devices. On Windows 11 with VB-CABLE installed, you can also hear other programs and record the game. Windows shows CABLE Input as the default output while the game runs. Read the [EnhancedExclusive guide](docs/enhanced-exclusive-audio-guide.md) before turning it on.
 
 ### `ExclusiveQueueMs`
 
-In exclusive mode (`[Sound] WasapiExclusive=1`), `ShortQueue` chooses how long the game's sound waits in your output device before it plays, as short as the device allows. The game log names the time it chose. Some devices need longer than the mod can tell, and then the sound crackles or breaks up. If you hear that, set `ExclusiveQueueMs` to a longer time in milliseconds, for example 20, and raise it until the sound is clean; the game log shows the time in use. `0` lets the mod choose. If your device stops playing because the time is too short, the mod lengthens it during the song and says so in the game log. The setting does nothing in shared mode or with `ShortQueue=0`.
+Leave `ExclusiveQueueMs=0` to let `ShortQueue` choose the queue length. The game log shows the target in milliseconds, not the total delay you hear. If the sound crackles, try a whole number higher than the logged value and restart the game. If playback stalls, the mod can increase the queue or let the device use its full buffer. This setting has no effect in shared mode or with `ShortQueue=0`.
 
 ## Building
 
