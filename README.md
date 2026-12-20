@@ -308,7 +308,7 @@ If you use the game's exclusive mode (`[Sound] WasapiExclusive=1`), `EnhancedExc
 
 ### `ExclusiveQueueMs`
 
-Leave `ExclusiveQueueMs=0` to let `ShortQueue` choose the queue length. The game log shows the target in milliseconds, not the total delay you hear. If the sound crackles, try a whole number higher than the logged value and restart the game. If playback stalls, the mod can increase the queue or let the device use its full buffer. This setting has no effect in shared mode or with `ShortQueue=0`.
+Leave `ExclusiveQueueMs=0` to let `ShortQueue` choose the queue length. The game log shows the target in milliseconds, not the total delay you hear. If the sound crackles, try a whole number higher than the logged value and restart the game. If playback stalls, the mod can increase the queue or let the device use its full buffer. If the buffer stays full and playback still doesn't advance, `EnhancedExclusive` can reopen the output. You may hear a short gap. `ExclusiveQueueMs` has no effect in shared mode or with `ShortQueue=0`.
 
 ## Building
 

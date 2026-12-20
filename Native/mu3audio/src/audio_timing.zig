@@ -5,6 +5,10 @@ const majority = window / 2 + 1;
 const fraction = 256;
 const stall_periods = 2;
 
+pub fn stallFrames(period: i32, cap: i32, buffer: i32) i64 {
+    return @as(i64, if (cap == buffer) @max(period, buffer) else period) * stall_periods;
+}
+
 pub const Kind = enum { unknown, engine, stepped, smooth, irregular };
 
 const Samples = struct {
@@ -121,9 +125,10 @@ pub const Policy = struct {
     server: i32,
     exclusive: bool,
     transfer: i32,
+    hidden_latency: i32,
 
     pub fn reserve(p: Policy) i32 {
-        const consumption = @max(p.period, p.transfer);
+        const consumption = @max(p.period, p.transfer, p.hidden_latency);
         const uncertainty = if (p.exclusive) p.period else 0;
         return @min(p.buffer, consumption +| uncertainty);
     }
@@ -151,13 +156,10 @@ pub const Recovery = struct {
         if (r.progress >= buffer) r.proven = cap;
     }
 
-    pub fn stalled(r: *Recovery, real: i32, at: i64, period_ticks: i64) bool {
-        if (real != r.last_level) {
-            r.since = at;
-            r.last_level = real;
-            return false;
-        }
-        return at - r.since > period_ticks * stall_periods;
+    pub fn stalled(r: *Recovery, real: i32, at: i64, timeout: i64) bool {
+        if (r.last_level < 0 or real < r.last_level) r.since = at;
+        r.last_level = real;
+        return at - r.since > timeout;
     }
 
     pub fn recover(r: *Recovery, cap: i32, real: i32, automatic: i32, buffer: i32) i32 {
@@ -169,3 +171,37 @@ pub const Recovery = struct {
         return next;
     }
 };
+
+test "smooth exclusive output reserves stream latency plus one period before scheduling jitter" {
+    var policy = Policy{ .buffer = 3840, .period = 480, .server = 96, .exclusive = true, .transfer = 0, .hidden_latency = 960 };
+    try std.testing.expectEqual(1536, policy.target(0));
+    try std.testing.expectEqual(1632, policy.target(192));
+    policy.buffer = 1024;
+    try std.testing.expectEqual(1024, policy.target(0));
+    policy.hidden_latency = 0;
+    policy.period = 342;
+    try std.testing.expectEqual(780, policy.target(0));
+    policy.exclusive = false;
+    try std.testing.expectEqual(438, policy.target(0));
+}
+
+test "probe writes do not count as playback progress but a draining device resets the timer" {
+    var recovery = Recovery{};
+    const timeout = stallFrames(480, 1536, 3840);
+    try std.testing.expect(!recovery.stalled(2944, 0, timeout));
+    try std.testing.expect(!recovery.stalled(2945, 480, timeout));
+    try std.testing.expect(!recovery.stalled(2946, 960, timeout));
+    try std.testing.expect(recovery.stalled(2946, 961, timeout));
+    try std.testing.expect(!recovery.stalled(2466, 962, timeout));
+    try std.testing.expect(!recovery.stalled(2466, 1922, timeout));
+}
+
+test "a full stream has two buffer durations to resume before reopening" {
+    var recovery = Recovery{};
+    const timeout = stallFrames(480, 3840, 3840);
+    try std.testing.expect(!recovery.stalled(3840, 0, timeout));
+    try std.testing.expect(!recovery.stalled(3840, 7680, timeout));
+    try std.testing.expect(recovery.stalled(3840, 7681, timeout));
+    recovery.begin();
+    try std.testing.expect(!recovery.stalled(3840, 7682, timeout));
+}

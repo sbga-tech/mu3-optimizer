@@ -18,7 +18,7 @@ const HRESULT = w32.zig.HRESULT;
 
 const Policy = struct {
     const cable_hardware_id = "VBAudioVACWDM";
-    const copy_buffer_ms = 100;
+    const copy_buffer_ms = 200;
     const packet_frames = 256;
     const packet_count = 128;
     const copy_target_steps = 2;
@@ -515,6 +515,7 @@ fn openExclusive(client: *const hooks.Client, open: hooks.Open) hooks.Outcome {
         return .shared;
     }
     choice = chosen;
+    reopened = null;
     copyId(&choice_on, currentTarget());
     if (first) setStatus(if (alone) .exclusive_only else .engaged, HRESULT.fromInt(0));
     return .{ .opened = .{ .result = hr, .stride = pcm.blockBytes(chosen.device) } };

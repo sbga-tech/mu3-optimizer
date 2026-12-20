@@ -97,9 +97,11 @@ const Queue = struct {
     next_probe: i64 = 0,
     stride: u32 = 0,
     block: i32 = 0,
+    latency: i32 = 0,
     recovery: timing.Recovery = .{},
+    reopen_requested: bool = false,
     stalls: u32 = 0,
-    batch_until: i64 = 0,
+    last_write: i64 = 0,
 
     fn reset(q: *Queue, client: *const Client, buffer: i32, rate: i32, period: i32, period_hr: i32, block: i32) void {
         if (q.worst_seconds) |old| std.heap.page_allocator.free(old);
@@ -132,7 +134,14 @@ const Queue = struct {
     }
 
     fn policy(q: *const Queue) timing.Policy {
-        return .{ .buffer = q.buffer, .period = q.period, .server = q.stepFrames(), .exclusive = q.exclusive(), .transfer = q.transfers.quantum };
+        return .{
+            .buffer = q.buffer,
+            .period = q.period,
+            .server = q.stepFrames(),
+            .exclusive = q.exclusive(),
+            .transfer = q.transfers.quantum,
+            .hidden_latency = if (q.observation.kind == .smooth) q.latency else 0,
+        };
     }
 
     fn periodTicks(q: *const Queue) i64 {
@@ -176,11 +185,19 @@ const Queue = struct {
     }
 
     fn guardStall(q: *Queue, real: i32, at: i64) void {
-        if (!q.chart or !q.ready() or !q.exclusive() or real < q.cap or q.cap >= q.buffer) {
+        if (!q.chart or !q.ready() or !q.exclusive() or real < q.cap or q.reopen_requested) {
             q.recovery.last_level = -1;
             return;
         }
-        if (!q.recovery.stalled(real, at, q.periodTicks())) return;
+        const frames = timing.stallFrames(q.period, q.cap, q.buffer);
+        if (!q.recovery.stalled(real, at, @divTrunc(frames * qpc_per_second, q.rate))) return;
+        if (q.cap == q.buffer) {
+            if (hooks.exclusive) |e| {
+                q.reopen_requested = true;
+                e.invalidated(q.client.?);
+            }
+            return;
+        }
         q.cap = q.recovery.recover(q.cap, real, q.ruleQueue(q.second_worst), q.buffer);
         q.filled = false;
         q.stalls += 1;
@@ -216,7 +233,6 @@ const Queue = struct {
         if (q.chart == playing) return;
         q.recovery.begin();
         q.chart = playing;
-        q.batch_until = 0;
         stall_pending.store(false, .release);
         if (!q.ready()) return;
         if (playing) {
@@ -278,10 +294,13 @@ const Queue = struct {
         if (q.after >= q.cap) q.filled = true;
     }
 
-    fn deferTinyWrite(q: *const Queue, real: i32, at: i64) bool {
-        if (q.observation.kind != .smooth or at >= q.batch_until or real < q.policy().reserve()) return false;
+    fn smoothPadding(q: *const Queue, real: i32, at: i64) ?u32 {
+        if (q.observation.kind != .smooth) return null;
+        const elapsed = at - q.last_write;
+        if (real >= q.cap and real < q.buffer and elapsed >= q.periodTicks()) return @intCast(q.buffer - 1);
+        if (elapsed >= @divTrunc(qpc_per_second, steps_per_second) or real < q.policy().reserve()) return null;
         const room = q.cap - real;
-        return room > 0 and room < q.stepFrames();
+        return if (room > 0 and room < q.stepFrames()) @intCast(q.buffer) else null;
     }
 
     fn report(q: *const Queue, real: u32) u32 {
@@ -328,14 +347,17 @@ fn enginePeriod(client: *const Client, period: *i32) HRESULT {
     return read;
 }
 
+fn durationFrames(duration: i64, rate: i32) i32 {
+    if (duration <= 0 or duration > @divTrunc(@as(i64, std.math.maxInt(i64)), rate)) return 0;
+    const frames = std.math.divCeil(i64, duration * rate, hundred_ns_per_second) catch return 0;
+    return std.math.cast(i32, frames) orelse 0;
+}
+
 fn devicePeriod(client: *const Client, rate: i32, block: *i32) HRESULT {
     var default: i64 = 0;
     var minimum: i64 = 0;
     const read = client.GetDevicePeriod(&default, &minimum);
-    if (!read.failed and default > 0 and default <= @divTrunc(@as(i64, std.math.maxInt(i64)), rate)) {
-        const frames = std.math.divCeil(i64, default * rate, hundred_ns_per_second) catch return read;
-        if (frames <= std.math.maxInt(i32)) block.* = @intCast(frames);
-    }
+    if (!read.failed) block.* = durationFrames(default, rate);
     return read;
 }
 
@@ -362,6 +384,10 @@ fn adopt(client: *const Client, stream_rate: u32) void {
     const period_hr = if (hooks.isExclusive(client)) devicePeriod(client, rate, &block) else enginePeriod(client, &period);
     if (period > buffer) period = 0;
     queue.reset(client, @intCast(buffer), rate, period, @bitCast(period_hr), block);
+    if (block > 0) {
+        var latency: i64 = 0;
+        if (!client.GetStreamLatency(&latency).failed) queue.latency = durationFrames(latency, rate);
+    }
     burst.resetStream(period, rate);
 }
 
@@ -404,7 +430,7 @@ fn padding(client: *const Client, real: u32) u32 {
         queue.tick(at);
         queue.observeRead(@intCast(real), at);
         burst.observeLevel(@intCast(real));
-        if (queue.deferTinyWrite(@intCast(real), at)) return @intCast(queue.buffer);
+        if (queue.smoothPadding(@intCast(real), at)) |level| return level;
     }
     return burst.report(real, queue.buffer) orelse queue.report(real);
 }
@@ -425,7 +451,7 @@ fn released(client: *const Client, frames: u32, padding_after: ?u32) void {
     if (!queue.known) return;
     if (queue.period > 0 and frames > 0 and queue.exclusive()) {
         const at = now();
-        if (queue.observation.kind == .smooth) queue.batch_until = at + @divTrunc(qpc_per_second, steps_per_second);
+        if (queue.observation.kind == .smooth) queue.last_write = at;
         queue.observeTransfers(client, at);
     }
     const real = padding_after orelse return;
