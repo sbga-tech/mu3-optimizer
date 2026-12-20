@@ -5,6 +5,7 @@ const player = @import("../player.zig");
 const minhook = @import("../minhook.zig");
 const semaphore = @import("../job_signal/semaphore.zig");
 const job = @import("../job_workers.zig");
+const affinity = @import("affinity.zig");
 
 const k32 = w32.kernel32;
 const HANDLE = w32.foundation.HANDLE;
@@ -42,15 +43,79 @@ var surplus: std.atomic.Value(u32) = .init(0);
 var claimed: std.atomic.Value(u32) = .init(0);
 var park_event: ?HANDLE = null;
 
+const QuerySets = *const fn (?HANDLE, ?[*]u32, u32, *u32) callconv(.winapi) i32;
+const SelectSets = *const fn (?HANDLE, [*]const u32, u32) callconv(.winapi) i32;
+const ReadSets = *const fn (?[*]u8, u32, *u32, ?HANDLE, u32) callconv(.winapi) i32;
+extern "kernel32" fn GetThreadGroupAffinity(thread: ?HANDLE, group: *affinity.Group) callconv(.winapi) i32;
+
+const CpuSets = struct {
+    read: ReadSets,
+    defaults: QuerySets,
+    selected: QuerySets,
+    select: SelectSets,
+
+    fn load() ?CpuSets {
+        const kernel = k32.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral("kernel32.dll")) orelse return null;
+        return .{
+            .read = @ptrCast(k32.GetProcAddress(kernel, "GetSystemCpuSetInformation") orelse return null),
+            .defaults = @ptrCast(k32.GetProcAddress(kernel, "GetProcessDefaultCpuSets") orelse return null),
+            .selected = @ptrCast(k32.GetProcAddress(kernel, "GetThreadSelectedCpuSets") orelse return null),
+            .select = @ptrCast(k32.GetProcAddress(kernel, "SetThreadSelectedCpuSets") orelse return null),
+        };
+    }
+
+    fn layout(self: CpuSets) ?affinity.Layout {
+        var group: affinity.Group = undefined;
+        if (GetThreadGroupAffinity(k32.GetCurrentThread(), &group) == 0) return null;
+        const process = k32.GetCurrentProcess();
+        var len: u32 = 0;
+        _ = self.read(null, 0, &len, process, 0);
+        if (len == 0) return null;
+        const data = std.heap.c_allocator.alloc(u8, len) catch return null;
+        defer std.heap.c_allocator.free(data);
+        if (self.read(data.ptr, len, &len, process, 0) == 0) return null;
+        return affinity.Layout.read(data[0..len], group) catch null;
+    }
+
+    fn place(self: CpuSets) void {
+        const thread = k32.GetCurrentThread();
+        var count: u32 = 0;
+        if (self.defaults(k32.GetCurrentProcess(), null, 0, &count) == 0 or count != 0) return;
+        if (self.selected(thread, null, 0, &count) == 0 or count != 0) return;
+        const topology = self.layout() orelse return;
+        var ids: [64]u32 = undefined;
+        const n = topology.select(&ids, job.active_workers + 1);
+        if (n != 0) _ = self.select(thread, &ids, @intCast(n));
+    }
+};
+
+var cpu_sets: CpuSets = undefined;
+var worker_ids: [job.active_workers]std.atomic.Value(u32) = @splat(.init(0));
+var placed: std.atomic.Value(u32) = .init(0);
+
+fn placeWorker() void {
+    if (placed.load(.monotonic) == job.active_workers) return;
+    const id = k32.GetCurrentThreadId();
+    for (&worker_ids) |*slot| {
+        if (slot.cmpxchgStrong(0, id, .monotonic, .monotonic)) |owner| {
+            if (owner == id) return;
+            continue;
+        }
+        cpu_sets.place();
+        _ = placed.fetchAdd(1, .monotonic);
+        return;
+    }
+}
+
 const Kernel = struct {
     pub fn tryRelease(_: *const @This(), handle: semaphore.HANDLE, count: i32) bool {
         return k32.ReleaseSemaphore(handle, count, null) != 0;
     }
 };
 
-fn claim() bool {
+fn claim(limit: u32) bool {
     var n = claimed.load(.monotonic);
-    while (n < surplus.load(.monotonic)) {
+    while (n < limit) {
         n = claimed.cmpxchgWeak(n, n + 1, .acq_rel, .monotonic) orelse return true;
     }
     return false;
@@ -79,8 +144,11 @@ fn park(sem: *anyopaque) void {
 }
 
 fn hookedWait(sem: *anyopaque) callconv(.c) void {
-    if (@returnAddress() == wait_return and sem == @as(*anyopaque, @ptrCast(&queue.idle.handle)) and claim())
-        return park(sem);
+    if (@returnAddress() == wait_return and sem == @as(*anyopaque, @ptrCast(&queue.idle.handle))) {
+        const limit = surplus.load(.acquire);
+        if (claim(limit)) return park(sem);
+        if (limit != 0) placeWorker();
+    }
     original_wait.?(sem);
 }
 
@@ -110,7 +178,7 @@ fn install(image: player.Image, targets: player.JobWorkersTargets) i32 {
     return job.ERR_OK;
 }
 
-pub fn start(shrink: bool, counts: *job.Counts) i32 {
+pub fn start(counts: *job.Counts) i32 {
     if (started.swap(true, .acq_rel)) return job.ERR_ALREADY;
     const image = player.current() catch return job.ERR_PLAYER;
     const targets = image.resolveJobWorkers() catch return job.ERR_PROLOGUE;
@@ -120,7 +188,12 @@ pub fn start(shrink: bool, counts: *job.Counts) i32 {
     full_maximum = queue.idle.maximum;
     if (full_maximum != full_count) return job.ERR_QUEUE;
     counts.* = .{ .started = full_count, .active = full_count };
-    if (!shrink or full_count <= job.active_workers) return job.ERR_OK;
+    if (full_count <= job.active_workers) return job.ERR_OK;
+    cpu_sets = CpuSets.load() orelse return job.ERR_UNSUPPORTED;
+    const topology = cpu_sets.layout() orelse return job.ERR_LAYOUT;
+    if (topology.logical <= job.active_workers) return job.ERR_OK;
+    var defaults: u32 = 0;
+    if (cpu_sets.defaults(k32.GetCurrentProcess(), null, 0, &defaults) == 0 and defaults <= job.active_workers) return job.ERR_OK;
     wait_return = @intFromPtr(image.address(targets.wait_return));
     const status = install(image, targets);
     if (status != job.ERR_OK) return status;

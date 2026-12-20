@@ -34,6 +34,6 @@ export fn mu3_player_shutdown() i32 {
     return gpu_wait.shutdown();
 }
 
-export fn mu3_player_job_workers(shrink: u32, counts: *job_workers.Counts) i32 {
-    return job_workers.start(shrink != 0, counts);
+export fn mu3_player_job_workers(counts: *job_workers.Counts) i32 {
+    return job_workers.start(counts);
 }

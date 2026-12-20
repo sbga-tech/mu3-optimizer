@@ -68,6 +68,7 @@ internal static class PlayerHooks
         JobWorkersHookFailed = 0x00060006,
         JobWorkersQueueUnavailable = 0x00060007,
         JobWorkersEventFailed = 0x00060008,
+        JobWorkersLayoutUnavailable = 0x00060009,
         InvalidFeature = 0x00000001
     }
 
@@ -87,7 +88,7 @@ internal static class PlayerHooks
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate PlayerStatus JobWorkersDelegate(uint shrink, out WorkerCounts counts);
+    private delegate PlayerStatus JobWorkersDelegate(out WorkerCounts counts);
 
     private static readonly object Sync = new object();
     private static bool _started;
@@ -169,27 +170,14 @@ internal static class PlayerHooks
     private static void StartJobWorkers(JobWorkersDelegate start)
     {
         const string name = nameof(MonoMod.UnityPlayerHooksConfig.DynamicJobWorkers);
-        string unsupported;
-        try
-        {
-            unsupported = CpuLayout.Unsupported();
-        }
-        catch (Exception exception)
-        {
-            Debug.LogError(LogPrefix + name + " could not read the processor layout; all job workers kept: " + exception);
-            return;
-        }
-
-        var status = start(unsupported == null ? 1u : 0u, out var counts);
+        var status = start(out var counts);
         if (status != PlayerStatus.Success)
             Debug.LogWarning(LogPrefix + name + " native init returned " + status
                 + " (0x" + ((int)status).ToString("X8") + "); all job workers kept.");
         else if (counts.Active < counts.Started)
             Debug.Log(LogPrefix + name + " job workers: " + counts.Active + " of " + counts.Started + " active.");
-        else if (unsupported != null)
-            Debug.Log(LogPrefix + name + " job workers: all " + counts.Started + " kept: " + unsupported + ".");
         else
-            Debug.Log(LogPrefix + name + " job workers: all " + counts.Started + " kept (4 or fewer logical processors).");
+            Debug.Log(LogPrefix + name + " job workers: all " + counts.Started + " kept (small pool or limited CPU access).");
     }
 
     private static void ReportGraphicsJobs(PlayerStatus status)

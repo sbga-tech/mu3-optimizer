@@ -10,6 +10,7 @@ pub const ERR_MINHOOK: i32 = status.JOB_WORKERS | 5;
 pub const ERR_HOOK: i32 = status.JOB_WORKERS | 6;
 pub const ERR_QUEUE: i32 = status.JOB_WORKERS | 7;
 pub const ERR_EVENT: i32 = status.JOB_WORKERS | 8;
+pub const ERR_LAYOUT: i32 = status.JOB_WORKERS | 9;
 
 pub const active_workers: u32 = 3;
 
@@ -19,11 +20,11 @@ const impl = if (builtin.os.tag == .windows)
     @import("job_workers/hook.zig")
 else
     struct {
-        fn start(_: bool, _: *Counts) i32 {
+        fn start(_: *Counts) i32 {
             return ERR_UNSUPPORTED;
         }
     };
 
-pub fn start(shrink: bool, counts: *Counts) i32 {
-    return impl.start(shrink, counts);
+pub fn start(counts: *Counts) i32 {
+    return impl.start(counts);
 }

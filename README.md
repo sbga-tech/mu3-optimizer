@@ -258,9 +258,9 @@ In testing on an 8-core, 16-thread processor, frames took about 3 % less time, a
 
 Unity starts one worker thread for every logical processor but one, so an 8-core, 16-thread processor gets 15. This game gives them too little work to keep that many busy, and waking them all costs more time than they save. Many of them also land on the same cores as the main and render threads. With this setting, the game keeps 3 workers working and lets the rest sleep until it closes. Unity also splits its work into pieces for 3 workers. The same jobs run with the same results.
 
-It decides once, when the game starts, from the processor it finds and the number of workers Unity started, and keeps that number until the game closes. It does nothing when Unity started 3 workers or fewer (4 or fewer logical processors), when the game can use fewer than 4 logical processors, before Windows 10, and on these processors: more than 8 cores, cores of different types (such as Intel's P-cores and E-cores), cores split into more than one cache group (such as Ryzen processors with two CCDs), and PCs with more than 64 logical processors. The game log shows how many workers it kept, or why it kept them all.
+On Windows 10 and later, the game asks Windows to spread those workers across physical cores. It prefers faster cores and, when at least four of them share a cache, keeps the workers in one cache group. Windows can move workers within that selection. The main, graphics and audio threads keep their normal scheduling. If you already assigned CPU sets to the game or a worker, the mod leaves that assignment alone.
 
-In testing without a frame cap on an 8-core, 16-thread processor, frames took about 16 % less time, and the game used less processor time. Frames were also faster with busy programs running alongside, both constant and in bursts. Loading and closing took as long as before. With a 60 FPS cap, the game used about 10 % less processor time. With `VSync=1` on a 240 Hz screen, frames reached the screen about 0.25 ms later.
+The game log shows how many workers stayed active. With fewer than four available logical processors or at most three workers, the game keeps its original pool. Set `DynamicJobWorkers=0` to leave both worker count and CPU placement to Unity and Windows.
 
 ## Low latency video
 
